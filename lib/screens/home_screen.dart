@@ -1,15 +1,20 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../controllers/practice_ai_controller.dart';
 import '../controllers/practice_controller.dart';
 import '../controllers/theme_controller.dart';
 import '../models/library_item.dart';
+import '../models/practice_ai.dart';
 import '../routes/app_routes.dart';
 import '../services/document_library_service.dart';
 import '../utils/app_date_utils.dart';
+import 'ai_settings_screen.dart';
+import 'practice_checklist_editor.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -19,26 +24,57 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  Timer? _dateTimer;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _dateTimer?.cancel();
+    _loadToday();
+  }
+
+  void _loadToday() {
+    final ai = context.read<PracticeAiController?>();
+    if (ai == null) return;
+    final now = DateTime.now();
+    unawaited(ai.loadPlan(now).catchError((Object _) {}));
+    final next = DateTime(now.year, now.month, now.day + 1);
+    _dateTimer = Timer(next.difference(now), () {
+      if (mounted) _loadToday();
+    });
+  }
+
+  @override
+  void dispose() {
+    _dateTimer?.cancel();
+    super.dispose();
+  }
+
   Future<void> _editDailyRead(BuildContext context) async {
     await Navigator.pushNamed<void>(context, AppRoutes.dailyReadEdit);
   }
 
   Future<void> _toggleTimer(BuildContext context) async {
     final controller = context.read<PracticeController>();
+    if (controller.isTimerChanging) return;
 
-    if (controller.isTimerRunning) {
-      final savedSeconds = await controller.stopTimerAndSave();
-
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('已记录本次练习：${AppDateUtils.formatDuration(savedSeconds)}'),
-        ),
-      );
-      return;
+    try {
+      if (controller.isTimerRunning) {
+        final savedSeconds = await controller.stopTimerAndSave();
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '已记录本次练习：${AppDateUtils.formatDuration(savedSeconds)}',
+            ),
+          ),
+        );
+      } else {
+        await controller.startTimer();
+      }
+    } catch (error) {
+      if (context.mounted) showAiError(context, error);
     }
-
-    await controller.startTimer();
   }
 
   void _openCalendar(BuildContext context) {
@@ -49,6 +85,8 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final controller = context.watch<PracticeController>();
     final today = DateTime.now();
+    final ai = context.watch<PracticeAiController?>();
+    final projects = ai?.planFor(today) ?? const <PracticeProject>[];
     final todayLog = controller.logForDate(today);
     final todaySavedSeconds = todayLog?.durationSeconds ?? 0;
     final activeStart = controller.activeTimerStart;
@@ -63,7 +101,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return const Center(child: CircularProgressIndicator());
     }
 
-    return Padding(
+    final content = Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
       child: Column(
         children: [
@@ -71,6 +109,19 @@ class _HomeScreenState extends State<HomeScreen> {
             elapsedSeconds: controller.elapsedSeconds,
             todayPracticeSeconds: todayPracticeSeconds,
             isRunning: controller.isTimerRunning,
+            activeProject: controller.activeProject,
+            projects: projects,
+            openProject: (project) => Navigator.pushNamed(
+              context,
+              AppRoutes.practiceProject,
+              arguments: (date: AppDateUtils.dateOnly(today), id: project.id),
+            ),
+            addProject: ai == null
+                ? null
+                : () => chooseSavedChecklist(
+                    context,
+                    AppDateUtils.dateOnly(today),
+                  ),
             practiceImage: controller.homePracticeImage,
             onTimerPressed: () => _toggleTimer(context),
           ),
@@ -118,6 +169,18 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
     );
+    if (projects.isEmpty) return content;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final minHeight =
+            530.0 +
+            (MediaQuery.textScalerOf(context).scale(14) - 14).clamp(0, 40) * 3;
+        if (constraints.maxHeight >= minHeight) return content;
+        return SingleChildScrollView(
+          child: SizedBox(height: minHeight, child: content),
+        );
+      },
+    );
   }
 }
 
@@ -128,6 +191,10 @@ class _PracticeTimerCard extends StatelessWidget {
     required this.isRunning,
     required this.practiceImage,
     required this.onTimerPressed,
+    required this.activeProject,
+    required this.projects,
+    required this.openProject,
+    required this.addProject,
   });
 
   final int elapsedSeconds;
@@ -135,13 +202,16 @@ class _PracticeTimerCard extends StatelessWidget {
   final bool isRunning;
   final LibraryItem? practiceImage;
   final VoidCallback onTimerPressed;
+  final PracticeProject? activeProject;
+  final List<PracticeProject> projects;
+  final ValueChanged<PracticeProject> openProject;
+  final VoidCallback? addProject;
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
 
     return Card(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
         child: Column(
@@ -152,7 +222,9 @@ class _PracticeTimerCard extends StatelessWidget {
                   isRunning
                       ? Icons.pause_circle_outline
                       : Icons.play_circle_outline,
-                  color: colorScheme.primary,
+                  color: isRunning
+                      ? colorScheme.primary
+                      : colorScheme.onSurfaceVariant,
                   size: 20,
                 ),
                 const SizedBox(width: 6),
@@ -175,6 +247,55 @@ class _PracticeTimerCard extends StatelessWidget {
                 Expanded(flex: 6, child: _buildImageSection(context)),
               ],
             ),
+            if (projects.isEmpty && addProject != null)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: addProject,
+                  icon: const Icon(Icons.playlist_add),
+                  label: const Text('加入已保存清单'),
+                ),
+              ),
+            if (projects.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  for (final project in projects) ...[
+                    Expanded(
+                      child: OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          minimumSize: const Size(0, 44),
+                          side: activeProject?.id == project.id
+                              ? BorderSide(color: colorScheme.primary)
+                              : null,
+                        ),
+                        onPressed: () => openProject(project),
+                        child: Text(
+                          project.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                    if (project != projects.last ||
+                        projects.length < PracticeProject.maxItems)
+                      const SizedBox(width: 5),
+                  ],
+                  if (projects.length < PracticeProject.maxItems)
+                    Expanded(
+                      child: OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          padding: EdgeInsets.zero,
+                          minimumSize: const Size(0, 44),
+                        ),
+                        onPressed: addProject,
+                        child: const Icon(Icons.add, semanticLabel: '加入已保存清单'),
+                      ),
+                    ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
@@ -188,20 +309,30 @@ class _PracticeTimerCard extends StatelessWidget {
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        Text(
-          AppDateUtils.formatDuration(elapsedSeconds),
-          style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-            fontWeight: FontWeight.w600,
-            color: isRunning ? colorScheme.primary : null,
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            AppDateUtils.formatDuration(elapsedSeconds),
+            style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+              color: colorScheme.onSurface,
+              fontFeatures: const [ui.FontFeature.tabularFigures()],
+            ),
+            textAlign: TextAlign.center,
           ),
-          textAlign: TextAlign.center,
         ),
         const SizedBox(height: 4),
         Text(
-          isRunning ? '练习进行中' : '准备开始练习',
-          style: Theme.of(
-            context,
-          ).textTheme.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant),
+          isRunning
+              ? (activeProject == null ? '练习进行中' : '${activeProject!.title}进行中')
+              : '准备开始练习',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+            color: isRunning
+                ? colorScheme.primary
+                : colorScheme.onSurfaceVariant,
+          ),
         ),
         if (over4h) ...[
           const SizedBox(height: 4),
@@ -232,27 +363,16 @@ class _PracticeTimerCard extends StatelessWidget {
   }
 
   Widget _buildImageSection(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: colorScheme.outlineVariant.withValues(alpha: 0.55),
-        ),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 8, 8, 7),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 160),
-            child: AspectRatio(
-              aspectRatio: 32 / 30,
-              child: _PracticeImageReveal(
-                image: practiceImage,
-                practiceSeconds: todayPracticeSeconds,
-              ),
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 160),
+          child: AspectRatio(
+            aspectRatio: 32 / 30,
+            child: _PracticeImageReveal(
+              image: practiceImage,
+              practiceSeconds: todayPracticeSeconds,
             ),
           ),
         ),
@@ -388,7 +508,6 @@ class _DailyReadCard extends StatelessWidget {
     final canIncrease = fontSize < PracticeController.dailyReadMaxFontSize;
 
     return Card(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       child: Padding(
         padding: const EdgeInsets.all(10),
         child: Column(
@@ -489,7 +608,6 @@ class _CalendarEntryCard extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
 
     return Card(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(8),
@@ -504,11 +622,19 @@ class _CalendarEntryCard extends StatelessWidget {
                     Icon(
                       Icons.calendar_month_outlined,
                       size: 18,
-                      color: colorScheme.primary,
+                      color: colorScheme.onSurfaceVariant,
                     ),
                     const SizedBox(width: 6),
-                    Text('练习日历', style: Theme.of(context).textTheme.labelLarge),
-                    const Spacer(),
+                    Expanded(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          '练习日历',
+                          style: Theme.of(context).textTheme.labelLarge,
+                        ),
+                      ),
+                    ),
                     Icon(
                       Icons.chevron_right,
                       size: 18,
@@ -520,13 +646,19 @@ class _CalendarEntryCard extends StatelessWidget {
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    Text(
-                      '${today.month}.${today.day}',
-                      style: Theme.of(context).textTheme.headlineSmall
-                          ?.copyWith(
-                            color: colorScheme.primary,
-                            fontWeight: FontWeight.w700,
-                          ),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          '${today.month}.${today.day}',
+                          style: Theme.of(context).textTheme.headlineSmall
+                              ?.copyWith(
+                                color: colorScheme.onSurface,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                      ),
                     ),
                     const SizedBox(width: 6),
                     Padding(
@@ -543,14 +675,25 @@ class _CalendarEntryCard extends StatelessWidget {
                 const SizedBox(height: 5),
                 Row(
                   children: [
-                    Text(
-                      '连续 $streakDays 天',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
+                    Expanded(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          '连续 $streakDays 天',
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(color: colorScheme.onSurfaceVariant),
+                        ),
                       ),
                     ),
-                    const Spacer(),
-                    _FlowerTrail(stages: pastDaysFlowers),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: _FlowerTrail(stages: pastDaysFlowers),
+                      ),
+                    ),
                   ],
                 ),
               ],
@@ -579,21 +722,21 @@ class _FlowerTrail extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        for (final stage in stages.take(5)) ...[
+        for (var index = 0; index < stages.length && index < 5; index++) ...[
+          if (index > 0) const SizedBox(width: 2),
           Icon(
-            stage >= 4
+            stages[index] >= 4
                 ? Icons.local_florist
-                : stage >= 0
+                : stages[index] >= 0
                 ? Icons.spa
                 : Icons.circle_outlined,
             size: 13,
-            color: stage >= 4
+            color: stages[index] >= 4
                 ? colorScheme.primary
-                : stage >= 0
+                : stages[index] >= 0
                 ? colorScheme.tertiary
                 : colorScheme.outlineVariant,
           ),
-          const SizedBox(width: 2),
         ],
       ],
     );
@@ -611,7 +754,6 @@ class _TodaySummaryCard extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
 
     return Card(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(8),
@@ -626,11 +768,19 @@ class _TodaySummaryCard extends StatelessWidget {
                     Icon(
                       Icons.timer_outlined,
                       size: 18,
-                      color: colorScheme.primary,
+                      color: colorScheme.onSurfaceVariant,
                     ),
                     const SizedBox(width: 6),
-                    Text('今日练习', style: Theme.of(context).textTheme.labelLarge),
-                    const Spacer(),
+                    Expanded(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          '今日练习',
+                          style: Theme.of(context).textTheme.labelLarge,
+                        ),
+                      ),
+                    ),
                     Icon(
                       Icons.chevron_right,
                       size: 18,
@@ -639,11 +789,16 @@ class _TodaySummaryCard extends StatelessWidget {
                   ],
                 ),
                 const Spacer(),
-                Text(
-                  AppDateUtils.formatDuration(todaySeconds),
-                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                    color: colorScheme.primary,
-                    fontWeight: FontWeight.w700,
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    AppDateUtils.formatDuration(todaySeconds),
+                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                      color: colorScheme.onSurface,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: const [ui.FontFeature.tabularFigures()],
+                    ),
                   ),
                 ),
                 const SizedBox(height: 5),

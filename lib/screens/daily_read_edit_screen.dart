@@ -77,12 +77,24 @@ class _DailyReadEditScreenState extends State<DailyReadEditScreen> {
   void _handleTextChanged() {
     if (_hydrating || _formattingText) return;
 
+    // Voice input and some Chinese IMEs keep recognized text in a composing
+    // region before committing it. Replacing the controller value during that
+    // phase clears the input connection and can stop dictation unexpectedly.
+    if (_hasActiveComposingRegion(_textController.value)) {
+      _autoSaveTimer?.cancel();
+      return;
+    }
+
     final insertedLineIndent = _insertLineIndentAfterNewLine();
     if (!insertedLineIndent) {
       _formatText();
     }
     _lastEditingText = _textController.text;
     _scheduleAutoSave();
+  }
+
+  bool _hasActiveComposingRegion(TextEditingValue value) {
+    return value.composing.isValid && !value.composing.isCollapsed;
   }
 
   bool _insertLineIndentAfterNewLine() {
@@ -198,8 +210,9 @@ class _DailyReadEditScreenState extends State<DailyReadEditScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final controller = context.watch<PracticeController>();
-    final fontSize = controller.dailyReadFontSize;
+    final fontSize = context.select<PracticeController, double>(
+      (controller) => controller.dailyReadFontSize,
+    );
     final colorScheme = Theme.of(context).colorScheme;
 
     return Scaffold(
@@ -246,10 +259,7 @@ class _DailyReadEditScreenState extends State<DailyReadEditScreen> {
                 margin: const EdgeInsets.only(top: 10),
                 padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
                 decoration: BoxDecoration(
-                  color: Color.alphaBlend(
-                    colorScheme.primary.withValues(alpha: 0.025),
-                    colorScheme.surface,
-                  ),
+                  color: colorScheme.surface,
                   borderRadius: const BorderRadius.vertical(
                     top: Radius.circular(8),
                   ),
@@ -309,7 +319,7 @@ class _DailyReadHeader extends StatelessWidget {
 
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.52),
+        color: colorScheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(8),
       ),
       child: Padding(
@@ -318,7 +328,7 @@ class _DailyReadHeader extends StatelessWidget {
           children: [
             Icon(
               Icons.menu_book_outlined,
-              color: colorScheme.primary,
+              color: colorScheme.onSurface,
               size: 30,
             ),
             const SizedBox(width: 12),
@@ -329,8 +339,8 @@ class _DailyReadHeader extends StatelessWidget {
                   Text(
                     '每日必读',
                     style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      color: colorScheme.primary,
-                      fontWeight: FontWeight.w800,
+                      color: colorScheme.onSurface,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                   const SizedBox(height: 3),

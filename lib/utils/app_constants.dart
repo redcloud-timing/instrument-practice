@@ -59,6 +59,9 @@ class AppConstants {
   /// 录音元数据存储键
   static const recordingMetadataKey = 'pitch_trace_recording_metadata_v1';
 
+  /// 侧边钢琴显示开关，首次安装默认关闭。
+  static const referencePianoKey = 'reference_piano_visible_v1';
+
   /// 默认最小频率 (Hz)
   static const defaultMinFrequency = 80.0;
 
@@ -94,6 +97,7 @@ class AppConstants {
   static const defaultPdfViewerKey = 'default_pdf_viewer';
 
   // ── 主题 ────────────────────────────────────────────
+  static const appearanceSettingsKey = 'appearance_settings_v1';
   static const themeColorKey = 'theme_color';
   static const themeModeKey = 'theme_mode';
   static const themeAmbienceKey = 'theme_ambience';
@@ -114,5 +118,5 @@ class AppConstants {
   static const databaseName = 'flute_practice.db';
 
   /// SQLite 结构版本
-  static const databaseVersion = 3;
+  static const databaseVersion = 4;
 }

@@ -1,0 +1,520 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+
+import 'package:flute_practice/controllers/pitch_trace_controller.dart';
+import 'package:flute_practice/controllers/reference_piano_controller.dart';
+import 'package:flute_practice/models/piano_sound_bank.dart';
+import 'package:flute_practice/models/pitch_reading.dart';
+import 'package:flute_practice/models/pitch_trace_recording.dart';
+import 'package:flute_practice/screens/pitch_trace/pitch_canvas.dart';
+import 'package:flute_practice/screens/pitch_trace/pitch_viewport.dart';
+import 'package:flute_practice/screens/pitch_trace/side_piano.dart';
+import 'package:flute_practice/screens/pitch_trace_screen.dart';
+import 'package:flute_practice/services/reference_piano_service.dart';
+import 'package:flute_practice/utils/app_constants.dart';
+
+import 'mocks/mock_database_service.dart';
+import 'mocks/mock_pitch_trace_service.dart';
+
+PianoSoundBank readBank() => PianoSoundBank.fromJson(
+  jsonDecode(File(ReferencePianoService.bankAsset).readAsStringSync())
+      as Map<String, dynamic>,
+);
+
+class FakePianoService extends ReferencePianoService {
+  int loads = 0;
+  int stops = 0;
+  bool fail = false;
+  bool failPlay = false;
+  Completer<PianoSoundBank>? pending;
+  final played = <(int, double)>[];
+  @override
+  Future<PianoSoundBank> prepare() async {
+    loads++;
+    if (fail) throw Exception('load failed');
+    return pending?.future ?? Future.value(readBank());
+  }
+
+  @override
+  Future<void> noteOn(int midi, double referenceA4Hz) async {
+    if (failPlay) throw Exception('play failed');
+    played.add((midi, referenceA4Hz));
+  }
+
+  @override
+  Future<void> stopAll() async {
+    stops++;
+  }
+
+  @override
+  Future<void> release() async {}
+}
+
+class _RecordingsService extends MockPitchTraceService {
+  @override
+  Future<List<PitchTraceRecording>> listRecordings() async => [
+    const PitchTraceRecording(
+      path: '/mock/example.wav',
+      name: '练习录音',
+      sizeBytes: 100,
+      lastModified: 1,
+      durationSeconds: 10,
+    ),
+  ];
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUpAll(() async {
+    // Optional local visual QA: replace the test box font with a system font.
+    // The regression tests also work on hosts without this font.
+    final windows = Platform.environment['WINDIR'];
+    if (windows != null) {
+      final file = File('$windows/Fonts/msyh.ttc');
+      if (await file.exists()) {
+        final loader = FontLoader('PianoPreview')
+          ..addFont(file.readAsBytes().then(ByteData.sublistView));
+        await loader.load();
+      }
+    }
+    final icons = FontLoader('MaterialIcons')
+      ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
+    await icons.load();
+  });
+
+  test('音源完整、88 键和全部标准音均可播放，素材不超过 1 MiB', () {
+    final bank = readBank();
+    final totalBytes = Directory('assets/audio/reference_piano')
+        .listSync(recursive: true)
+        .whereType<File>()
+        .fold<int>(0, (total, file) => total + file.lengthSync());
+    expect(totalBytes, lessThanOrEqualTo(1024 * 1024));
+    expect(File(bank.licenseAsset).existsSync(), isTrue);
+    expect(bank.attribution, contains('Alexander Holm'));
+    for (var midi = 21; midi <= 108; midi++) {
+      for (var a4 = 438.0; a4 <= 442; a4++) {
+        final note = bank.noteFor(midi, a4);
+        expect(File(note.sample.asset).existsSync(), isTrue);
+        expect(note.rate, inInclusiveRange(.5, 2.0));
+        expect((note.sample.midi - midi).abs(), lessThanOrEqualTo(1));
+        final target = a4 * math.pow(2, (midi - 69) / 12);
+        expect(note.sample.frequencyHz * note.rate, closeTo(target, .00001));
+      }
+    }
+  });
+
+  test('另一套采样数量和文件格式只需换配置，校准频率生效', () {
+    final bank = PianoSoundBank.fromJson({
+      'version': 1,
+      'id': 'replacement',
+      'name': 'Replacement',
+      'attribution': 'CC0',
+      'licenseAsset': 'assets/audio/reference_piano/LICENSE.txt',
+      'samples': [
+        for (var midi = 21; midi <= 105; midi += 12)
+          {
+            'midi': midi,
+            'frequencyHz': 440 * math.pow(2, (midi - 69) / 12) * 1.005,
+            'asset': 'assets/audio/reference_piano/samples/custom_$midi.wav',
+          },
+      ],
+    });
+    final note = bank.noteFor(69, 442);
+    expect(note.sample.asset, endsWith('custom_69.wav'));
+    expect(note.sample.frequencyHz * note.rate, closeTo(442, .00001));
+    expect(bank.noteFor(108, 440).rate, lessThan(2));
+  });
+
+  test('展开才加载，失败可重试，关闭保存状态并停止发声', () async {
+    final db = MockDatabaseService();
+    final service = FakePianoService();
+    final piano = ReferencePianoController(db, service);
+    await piano.init();
+    expect(service.loads, 0);
+    service.fail = true;
+    await piano.toggle();
+    expect(piano.errorMessage, isNotNull);
+    await piano.toggle();
+    service.fail = false;
+    await piano.toggle();
+    expect(piano.isReady, isTrue);
+    await piano.noteOn(69, 442);
+    expect(service.played, [(69, 442.0)]);
+    await piano.toggle();
+    await piano.noteOn(69, 440);
+    expect(service.played.length, 1);
+    expect(service.stops, 1);
+    expect(await db.getSetting(AppConstants.referencePianoKey), 'false');
+    piano.dispose();
+  });
+
+  test('播放失败清除已加载状态，再次打开会重新加载', () async {
+    final service = FakePianoService();
+    final piano = ReferencePianoController(MockDatabaseService(), service);
+    await piano.toggle();
+    service.failPlay = true;
+    await piano.noteOn(69, 440);
+    expect(piano.isReady, isFalse);
+    expect(piano.errorMessage, isNotNull);
+    await piano.toggle();
+    service.failPlay = false;
+    await piano.toggle();
+    expect(service.loads, 2);
+    await piano.noteOn(69, 440);
+    expect(service.played, [(69, 440.0)]);
+    piano.dispose();
+  });
+
+  test('加载期间关闭不会弹回，销毁后加载完成不会通知已销毁界面', () async {
+    final service = FakePianoService()..pending = Completer<PianoSoundBank>();
+    final piano = ReferencePianoController(MockDatabaseService(), service);
+    final opening = piano.toggle();
+    expect(piano.isLoading, isTrue);
+    await piano.toggle();
+    expect(piano.visible, isFalse);
+    piano.dispose();
+    service.pending!.complete(readBank());
+    await opening;
+  });
+
+  test('原生桥只加载一次，松键和停止会取消等待加载的音符', () async {
+    final calls = <MethodCall>[];
+    final loaded = Completer<void>();
+    final loadingStarted = Completer<void>();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(ReferencePianoService.channel, (
+      call,
+    ) async {
+      calls.add(call);
+      if (call.method == 'load') {
+        loadingStarted.complete();
+        await loaded.future;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(
+        ReferencePianoService.channel,
+        null,
+      ),
+    );
+    final service = ReferencePianoService();
+    final cancelledByStop = service.noteOn(72, 440);
+    await loadingStarted.future;
+    await service.stopAll();
+    final cancelledByRelease = service.noteOn(69, 438);
+    await service.noteOff(69);
+    final pressedAgain = service.noteOn(69, 442);
+    loaded.complete();
+    await Future.wait([cancelledByStop, cancelledByRelease, pressedAgain]);
+    expect(calls.map((c) => c.method), [
+      'load',
+      'stopAll',
+      'noteOff',
+      'noteOn',
+    ]);
+    final args = calls.last.arguments as Map;
+    expect(args['midi'], 69);
+    final sample = readBank().noteFor(69, 442).sample;
+    expect((args['rate'] as double) * sample.frequencyHz, closeTo(442, .00001));
+    // Adjacent keys share a sample, so the bridge must preserve the MIDI identity.
+    await service.noteOn(70, 442);
+    expect(calls.last.arguments['asset'], args['asset']);
+    expect(calls.last.arguments['midi'], 70);
+    await service.noteOff(69);
+    expect(calls.last.method, 'noteOff');
+    expect(calls.last.arguments, {'midi': 69});
+    final tapOn = service.noteOn(69, 440);
+    final tapOff = service.noteOff(69);
+    await Future.wait([tapOn, tapOff]);
+    expect(calls.reversed.take(2).map((c) => c.method), ['noteOff', 'noteOn']);
+    await service.release();
+  });
+
+  test('黑白键命中和曲线半音中心一致，缩放平移后仍然对齐', () {
+    for (final span in [12.0, 24.0, 48.0]) {
+      final viewport = PitchViewport(minMidi: 58.3, maxMidi: 58.3 + span);
+      final geometry = PianoKeyGeometry(viewport, const Size(64, 600));
+      for (final midi in geometry.visibleNotes) {
+        final y = viewport.yForMidi(midi.toDouble(), 600);
+        if (y < 0 || y >= 600) continue;
+        expect(
+          geometry.noteAt(Offset(PianoKeyGeometry.isBlack(midi) ? 10 : 60, y)),
+          midi,
+        );
+      }
+    }
+    const extreme = PianoKeyGeometry(
+      PitchViewport(minMidi: 97, maxMidi: 109),
+      Size(64, 600),
+    );
+    expect(extreme.noteAt(const Offset(60, 25)), 108);
+  });
+
+  testWidgets('长按、滑奏、和弦与松键分别控制每个音', (tester) async {
+    final events = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: SizedBox(
+            width: 64,
+            height: 600,
+            child: SidePiano(
+              viewport: const PitchViewport(minMidi: 60, maxMidi: 84),
+              onNoteOn: (midi) => events.add('on $midi'),
+              onNoteOff: (midi) => events.add('off $midi'),
+            ),
+          ),
+        ),
+      ),
+    );
+    final origin = tester.getTopLeft(find.byType(SidePiano));
+    final first = await tester.startGesture(
+      origin + const Offset(10, 362.5),
+      pointer: 1,
+    );
+    expect(events, ['on 69']);
+    await tester.pump(const Duration(seconds: 4));
+    expect(events, ['on 69']);
+    final second = await tester.startGesture(
+      origin + const Offset(60, 287.5),
+      pointer: 2,
+    );
+    await first.moveBy(const Offset(0, -25));
+    expect(events, ['on 69', 'on 72', 'off 69', 'on 70']);
+    await first.moveBy(const Offset(0, -25));
+    expect(events.sublist(4), ['off 70', 'on 71']);
+    await first.moveTo(origin + const Offset(-5, 312.5));
+    expect(events.last, 'off 71');
+    await first.moveTo(origin + const Offset(10, 312.5));
+    expect(events.last, 'on 71');
+    await first.up();
+    expect(events.last, 'off 71');
+    expect(events, isNot(contains('off 72')));
+    await second.cancel();
+    expect(events.last, 'off 72');
+  });
+
+  testWidgets('同键双指只发一次音，禁用时停止并清除旧触摸', (tester) async {
+    final events = <String>[];
+    Widget piano({required bool enabled}) => MaterialApp(
+      home: Center(
+        child: SizedBox(
+          width: 64,
+          height: 600,
+          child: SidePiano(
+            viewport: const PitchViewport(minMidi: 60, maxMidi: 84),
+            enabled: enabled,
+            onNoteOn: (midi) => events.add('on $midi'),
+            onNoteOff: (midi) => events.add('off $midi'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(piano(enabled: true));
+    final origin = tester.getTopLeft(find.byType(SidePiano));
+    final first = await tester.startGesture(
+      origin + const Offset(60, 362.5),
+      pointer: 1,
+    );
+    final second = await tester.startGesture(
+      origin + const Offset(62, 362.5),
+      pointer: 2,
+    );
+    await first.up();
+    expect(events, ['on 69']);
+    await tester.pumpWidget(piano(enabled: false));
+    expect(events, ['on 69', 'off 69']);
+    await tester.pumpWidget(piano(enabled: true));
+    await second.moveBy(const Offset(0, -50));
+    await second.up();
+    expect(events, ['on 69', 'off 69']);
+  });
+
+  testWidgets(
+    'live recording keeps its anchor during horizontal and vertical browsing',
+    (tester) async {
+      final db = MockDatabaseService();
+      final audio = MockPitchTraceService();
+      final pitch = PitchTraceController(db, audio);
+      final piano = ReferencePianoController(db, FakePianoService());
+      await pitch.init();
+      await piano.init();
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: pitch),
+            ChangeNotifierProvider.value(value: piano),
+          ],
+          child: const MaterialApp(home: Scaffold(body: PitchTraceScreen())),
+        ),
+      );
+      await pitch.start();
+      final epoch = DateTime.now().millisecondsSinceEpoch;
+      void emit(int offset) => audio.emitReading(
+        PitchReading(
+          frequency: 440,
+          amplitude: .1,
+          clarity: .95,
+          timestampMillis: epoch + offset,
+        ),
+      );
+      emit(0);
+      emit(18000);
+      await tester.pump(const Duration(milliseconds: 100));
+      pitch.setCenterMidi(PitchTraceController.minCenterMidi);
+      await tester.pump();
+      PitchCanvasPainter painter() => tester
+          .widgetList<CustomPaint>(find.byType(CustomPaint))
+          .map((canvas) => canvas.painter)
+          .whereType<PitchCanvasPainter>()
+          .single;
+      expect(painter().cursorTimestamp, epoch + 18000);
+      final drag = await tester.startGesture(const Offset(330, 250));
+      await drag.moveBy(const Offset(45, 30));
+      await drag.moveBy(const Offset(92, 80));
+      await drag.up();
+      await tester.pump();
+      final frozen = painter().cursorTimestamp!;
+      expect(frozen, lessThan(epoch + 18000));
+      expect(painter().verticalOffsetSemitones, greaterThan(0));
+      expect(pitch.isRecordingPaused, isFalse);
+      emit(19000);
+      await tester.pump(const Duration(milliseconds: 100));
+      pitch.setCenterMidi(PitchTraceController.maxCenterMidi);
+      await tester.pump();
+      expect(painter().cursorTimestamp, frozen);
+      await tester.tap(find.text('最新'));
+      await tester.pump();
+      expect(painter().cursorTimestamp, epoch + 19000);
+      await tester.pump(const Duration(milliseconds: 300));
+      final restored = PitchTraceController(db, MockPitchTraceService());
+      await restored.init();
+      expect(restored.centerMidi, PitchTraceController.maxCenterMidi);
+      restored.dispose();
+      await tester.pumpWidget(const SizedBox.shrink());
+      pitch.dispose();
+      piano.dispose();
+      audio.dispose();
+    },
+  );
+
+  for (final brightness in Brightness.values) {
+    testWidgets('小屏${brightness.name}：开关位置、恢复画布、录音和回放布局', (tester) async {
+      tester.view.physicalSize = const Size(320, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final db = MockDatabaseService();
+      final sound = FakePianoService();
+      final piano = ReferencePianoController(db, sound);
+      final recordingService = _RecordingsService();
+      final pitch = PitchTraceController(db, recordingService);
+      await pitch.init();
+      await piano.init();
+      final capture = GlobalKey();
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: piano),
+            ChangeNotifierProvider.value(value: pitch),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(
+              brightness: brightness,
+              fontFamily: 'PianoPreview',
+            ),
+            home: RepaintBoundary(
+              key: capture,
+              child: const Scaffold(body: PitchTraceScreen()),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final toggle = find.byKey(const ValueKey('piano-toggle'));
+      expect(
+        tester.getCenter(toggle).dx,
+        lessThan(tester.getCenter(find.text('录音记录')).dx),
+      );
+      expect(find.byType(SidePiano), findsNothing);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(find.byType(SidePiano), findsOneWidget);
+      PitchCanvasPainter painter() => tester
+          .widgetList<CustomPaint>(find.byType(CustomPaint))
+          .map((w) => w.painter)
+          .whereType<PitchCanvasPainter>()
+          .single;
+      expect(painter().noteMargin, 64);
+      expect(painter().showNoteLabels, isFalse);
+      expect(tester.takeException(), isNull);
+      // Export actual widget rendering for visual inspection without a phone/emulator.
+      await tester.runAsync(() async {
+        final image =
+            await (capture.currentContext!.findRenderObject()!
+                    as RenderRepaintBoundary)
+                .toImage(pixelRatio: 2);
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        final file = File('build/piano_preview_${brightness.name}.png');
+        await file.parent.create(recursive: true);
+        await file.writeAsBytes(data!.buffer.asUint8List());
+        image.dispose();
+      });
+      // Browsing before any recording must work, without sounding notes.
+      final before = tester
+          .widget<SidePiano>(find.byType(SidePiano))
+          .viewport
+          .minMidi;
+      await tester.dragFrom(const Offset(180, 300), const Offset(0, 120));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<SidePiano>(find.byType(SidePiano)).viewport.minMidi,
+        greaterThan(before),
+      );
+      expect(sound.played, isEmpty);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(find.byType(SidePiano), findsNothing);
+      expect(painter().noteMargin, 48);
+      expect(painter().showNoteLabels, isTrue);
+      expect(sound.stops, 1);
+      pitch.latestRecordingPath = '/mock/example.wav';
+      await tester.pumpWidget(const SizedBox.shrink());
+      // Rebuild the screen in each bottom-bar state, including narrow playback controls.
+      for (final state in ['latest', 'recording', 'playing']) {
+        pitch.isRunning = state == 'recording';
+        pitch.isPlaying = state == 'playing';
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider.value(value: piano),
+              ChangeNotifierProvider.value(value: pitch),
+            ],
+            child: const MaterialApp(home: Scaffold(body: PitchTraceScreen())),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.byKey(const ValueKey('piano-toggle')), findsOneWidget);
+        expect(tester.takeException(), isNull, reason: state);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+      pitch.isRunning = false;
+      pitch.isPlaying = false;
+      pitch.dispose();
+      piano.dispose();
+      recordingService.dispose();
+    });
+  }
+}

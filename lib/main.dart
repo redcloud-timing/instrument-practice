@@ -4,8 +4,10 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'package:provider/provider.dart';
 
 import 'controllers/theme_controller.dart';
+import 'controllers/reference_piano_controller.dart';
 import 'controllers/pitch_trace_controller.dart';
 import 'controllers/metronome_controller.dart';
+import 'controllers/practice_ai_controller.dart';
 import 'controllers/practice_controller.dart';
 import 'controllers/library_controller.dart';
 import 'routes/app_router.dart';
@@ -18,6 +20,9 @@ import 'services/database_service.dart';
 import 'services/document_library_service.dart';
 import 'services/metronome_sound_service.dart';
 import 'services/pitch_trace_service.dart';
+import 'services/recording_report_service.dart';
+import 'services/reference_piano_service.dart';
+import 'theme/app_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -25,6 +30,9 @@ Future<void> main() async {
 
   final databaseService = DatabaseService();
   await databaseService.init();
+  final themeController = ThemeController(databaseService);
+  await themeController.init();
+  ReferencePianoService.registerLicenses();
 
   runApp(
     MultiProvider(
@@ -32,6 +40,9 @@ Future<void> main() async {
         Provider.value(value: databaseService),
         ChangeNotifierProvider(
           create: (_) => PracticeController(databaseService)..init(),
+        ),
+        ChangeNotifierProvider(
+          create: (_) => PracticeAiController(databaseService)..init(),
         ),
         ChangeNotifierProvider(
           create: (_) =>
@@ -46,13 +57,22 @@ Future<void> main() async {
         ),
         ChangeNotifierProvider(
           create: (_) =>
-              PitchTraceController(databaseService, PitchTraceService())
+              PitchTraceController(
+                  databaseService,
+                  PitchTraceService(),
+                  reports: RecordingReportService(
+                    RecordingReportStore(databaseService),
+                  ),
+                )
                 ..init()
                 ..attachLifecycleObserver(),
         ),
         ChangeNotifierProvider(
-          create: (_) => ThemeController(databaseService)..init(),
+          create: (_) =>
+              ReferencePianoController(databaseService, ReferencePianoService())
+                ..init(),
         ),
+        ChangeNotifierProvider(create: (_) => themeController),
       ],
       child: const FlutePracticeApp(),
     ),
@@ -77,133 +97,12 @@ class FlutePracticeApp extends StatelessWidget {
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,
       ],
-      theme: _buildAppTheme(themeController, Brightness.light),
-      darkTheme: _buildAppTheme(themeController, Brightness.dark),
+      theme: buildAppTheme(themeController, Brightness.light),
+      darkTheme: buildAppTheme(themeController, Brightness.dark),
       onGenerateRoute: AppRouter.onGenerateRoute,
       home: const MainShell(),
     );
   }
-}
-
-ThemeData _buildAppTheme(ThemeController controller, Brightness brightness) {
-  final ambience = controller.ambience;
-  final isDark = brightness == Brightness.dark;
-  final seedColor = controller.themeColor;
-  final baseScheme = ColorScheme.fromSeed(
-    seedColor: seedColor,
-    brightness: brightness,
-  );
-  final background = isDark
-      ? ambience.darkBackground
-      : ambience.lightBackground;
-  final surface = isDark ? ambience.darkSurface : ambience.lightSurface;
-  final surfaceAlt = isDark
-      ? ambience.darkSurfaceAlt
-      : ambience.lightSurfaceAlt;
-  final primary = seedColor;
-  final scheme = baseScheme.copyWith(
-    primary: primary,
-    onPrimary: primary.computeLuminance() > 0.5 ? Colors.black : Colors.white,
-    secondary: ambience.accentColor,
-    tertiary: ambience.warmColor,
-    surface: surface,
-    surfaceContainer: _blend(surface, primary, isDark ? 0.08 : 0.035),
-    surfaceContainerHigh: _blend(surface, primary, isDark ? 0.10 : 0.05),
-    surfaceContainerHighest: surfaceAlt,
-    outlineVariant: _blend(baseScheme.outlineVariant, primary, 0.10),
-  );
-
-  final baseTheme = ThemeData(
-    useMaterial3: true,
-    brightness: brightness,
-    colorScheme: scheme,
-    scaffoldBackgroundColor: background,
-  );
-
-  return baseTheme.copyWith(
-    appBarTheme: AppBarTheme(
-      backgroundColor: background,
-      foregroundColor: scheme.onSurface,
-      centerTitle: true,
-      elevation: 0,
-      scrolledUnderElevation: 0,
-      titleTextStyle: baseTheme.textTheme.titleLarge?.copyWith(
-        color: scheme.onSurface,
-        fontWeight: FontWeight.w700,
-      ),
-    ),
-    cardTheme: CardThemeData(
-      margin: EdgeInsets.zero,
-      color: surface,
-      surfaceTintColor: primary.withValues(alpha: isDark ? 0.08 : 0.04),
-      elevation: isDark ? 0 : 1,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-    ),
-    navigationBarTheme: NavigationBarThemeData(
-      backgroundColor: surface,
-      indicatorColor: scheme.primaryContainer,
-      elevation: 0,
-      labelTextStyle: WidgetStateProperty.resolveWith((states) {
-        return baseTheme.textTheme.labelMedium?.copyWith(
-          color: states.contains(WidgetState.selected)
-              ? scheme.primary
-              : scheme.onSurfaceVariant,
-          fontWeight: states.contains(WidgetState.selected)
-              ? FontWeight.w700
-              : FontWeight.w500,
-        );
-      }),
-      iconTheme: WidgetStateProperty.resolveWith((states) {
-        return IconThemeData(
-          color: states.contains(WidgetState.selected)
-              ? scheme.primary
-              : scheme.onSurfaceVariant,
-        );
-      }),
-    ),
-    filledButtonTheme: FilledButtonThemeData(
-      style: FilledButton.styleFrom(
-        minimumSize: const Size(48, 40),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-      ),
-    ),
-    outlinedButtonTheme: OutlinedButtonThemeData(
-      style: OutlinedButton.styleFrom(
-        minimumSize: const Size(48, 40),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-      ),
-    ),
-    inputDecorationTheme: InputDecorationTheme(
-      filled: true,
-      fillColor: _blend(surface, primary, isDark ? 0.05 : 0.025),
-      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(8),
-        borderSide: BorderSide(color: scheme.outlineVariant),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(8),
-        borderSide: BorderSide(color: scheme.primary, width: 1.6),
-      ),
-    ),
-    popupMenuTheme: PopupMenuThemeData(
-      color: surface,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-    ),
-    snackBarTheme: SnackBarThemeData(
-      backgroundColor: isDark ? surfaceAlt : const Color(0xFF222826),
-      contentTextStyle: TextStyle(
-        color: isDark ? scheme.onSurface : Colors.white,
-      ),
-      behavior: SnackBarBehavior.floating,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-    ),
-    dividerTheme: DividerThemeData(color: scheme.outlineVariant),
-  );
-}
-
-Color _blend(Color base, Color overlay, double alpha) {
-  return Color.alphaBlend(overlay.withValues(alpha: alpha), base);
 }
 
 class MainShell extends StatefulWidget {
@@ -215,13 +114,6 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   int _index = 0;
-
-  final _pages = const [
-    HomeScreen(),
-    MetronomeScreen(),
-    LibraryScreen(),
-    PitchTraceScreen(),
-  ];
 
   Future<void> _pickHomePracticeImage() async {
     final messenger = ScaffoldMessenger.of(context);
@@ -242,10 +134,54 @@ class _MainShellState extends State<MainShell> {
     }
   }
 
+  void _showImageRevealSettings() {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (_) => SafeArea(
+        child: Consumer<ThemeController>(
+          builder: (context, controller, _) => Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('图片显现', style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 16),
+                SegmentedButton<PracticeImageRevealStyle>(
+                  key: const ValueKey('image-reveal-style'),
+                  showSelectedIcon: false,
+                  selected: {controller.imageRevealStyle},
+                  segments: [
+                    for (final style in PracticeImageRevealStyle.values)
+                      ButtonSegment(
+                        value: style,
+                        label: Text(style.profile.label),
+                      ),
+                  ],
+                  onSelectionChanged: (values) =>
+                      controller.setImageRevealStyle(values.first),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  controller.imageRevealProfile.description,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final hasCustomImage =
         context.watch<PracticeController>().homePracticeImage != null;
+    final hasAi = context.watch<PracticeAiController?>() != null;
 
     return Scaffold(
       appBar: _index == 0
@@ -253,6 +189,13 @@ class _MainShellState extends State<MainShell> {
               title: const Text('练琴乐时'),
               centerTitle: true,
               actions: [
+                if (hasAi)
+                  IconButton(
+                    tooltip: 'AI',
+                    icon: const Icon(Icons.auto_awesome_outlined),
+                    onPressed: () =>
+                        Navigator.pushNamed(context, AppRoutes.aiAssistant),
+                  ),
                 PopupMenuButton<String>(
                   icon: const Icon(Icons.more_vert),
                   tooltip: '更多',
@@ -273,10 +216,37 @@ class _MainShellState extends State<MainShell> {
                       case 'theme':
                         Navigator.pushNamed(context, AppRoutes.themeSettings);
                         break;
+                      case 'image_style':
+                        _showImageRevealSettings();
+                        break;
+                      case 'ai_settings':
+                        Navigator.pushNamed(context, AppRoutes.aiSettings);
+                        break;
+                      case 'practice_plan':
+                        Navigator.pushNamed(context, AppRoutes.practicePlan);
+                        break;
                     }
                   },
                   itemBuilder: (context) {
                     return [
+                      if (hasAi) ...const [
+                        PopupMenuItem(
+                          value: 'practice_plan',
+                          child: ListTile(
+                            leading: Icon(Icons.checklist),
+                            title: Text('练习清单'),
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'ai_settings',
+                          child: ListTile(
+                            leading: Icon(Icons.settings_outlined),
+                            title: Text('AI 设置'),
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                        ),
+                      ],
                       const PopupMenuItem(
                         value: 'image',
                         child: ListTile(
@@ -295,10 +265,18 @@ class _MainShellState extends State<MainShell> {
                           ),
                         ),
                       const PopupMenuItem(
+                        value: 'image_style',
+                        child: ListTile(
+                          leading: Icon(Icons.blur_on_outlined),
+                          title: Text('图片显现'),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                      const PopupMenuItem(
                         value: 'theme',
                         child: ListTile(
                           leading: Icon(Icons.palette_outlined),
-                          title: Text('主题设置'),
+                          title: Text('外观设置'),
                           contentPadding: EdgeInsets.zero,
                         ),
                       ),
@@ -308,34 +286,55 @@ class _MainShellState extends State<MainShell> {
               ],
             )
           : null,
-      body: IndexedStack(index: _index, children: _pages),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _index,
-        onDestinationSelected: (value) {
-          setState(() => _index = value);
-        },
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home),
-            label: '首页',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.music_note_outlined),
-            selectedIcon: Icon(Icons.music_note),
-            label: '节拍',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.library_music_outlined),
-            selectedIcon: Icon(Icons.library_music),
-            label: '乐谱',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.show_chart),
-            selectedIcon: Icon(Icons.show_chart),
-            label: '听音',
-          ),
+      body: IndexedStack(
+        index: _index,
+        children: [
+          const HomeScreen(),
+          const MetronomeScreen(),
+          const LibraryScreen(),
+          PitchTraceScreen(isActive: _index == 3),
         ],
+      ),
+      bottomNavigationBar: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          border: Border(
+            top: BorderSide(
+              color: Theme.of(context).colorScheme.outlineVariant,
+            ),
+          ),
+        ),
+        child: NavigationBar(
+          selectedIndex: _index,
+          onDestinationSelected: (value) {
+            if (_index == 3 && value != 3) {
+              context.read<ReferencePianoController>().stopAll();
+            }
+            setState(() => _index = value);
+          },
+          destinations: const [
+            NavigationDestination(
+              icon: Icon(Icons.home_outlined),
+              selectedIcon: Icon(Icons.home),
+              label: '首页',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.music_note_outlined),
+              selectedIcon: Icon(Icons.music_note),
+              label: '节拍',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.library_music_outlined),
+              selectedIcon: Icon(Icons.library_music),
+              label: '乐谱',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.show_chart),
+              selectedIcon: Icon(Icons.show_chart),
+              label: '听音',
+            ),
+          ],
+        ),
       ),
     );
   }

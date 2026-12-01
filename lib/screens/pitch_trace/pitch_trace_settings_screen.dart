@@ -19,7 +19,11 @@ class _PitchTraceSettingsScreenState extends State<PitchTraceSettingsScreen> {
     final allScales = MusicalScale.allScales();
 
     final centerNoteOptions = <int, String>{};
-    for (var midi = 60; midi <= 84; midi += 1) {
+    for (
+      var midi = PitchTraceController.minCenterMidi;
+      midi <= PitchTraceController.maxCenterMidi;
+      midi++
+    ) {
       final noteName = noteNames[midi % 12];
       final octave = midi ~/ 12 - 1;
       centerNoteOptions[midi] = '$noteName$octave';

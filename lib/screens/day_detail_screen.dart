@@ -4,7 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../controllers/library_controller.dart';
+import '../controllers/practice_ai_controller.dart';
 import '../controllers/practice_controller.dart';
+import '../models/practice_ai.dart';
+import '../routes/app_routes.dart';
+import '../services/deepseek_service.dart';
+import 'ai_settings_screen.dart';
 
 class DayDetailScreen extends StatefulWidget {
   const DayDetailScreen({super.key, required this.date});
@@ -18,6 +24,13 @@ class DayDetailScreen extends StatefulWidget {
 class _DayDetailScreenState extends State<DayDetailScreen> {
   final _minutesController = TextEditingController();
   final _noteController = TextEditingController();
+  final _organizedController = TextEditingController();
+
+  PracticeAiController? _ai;
+  AiPracticeReview? _review;
+  var _showOrganized = false;
+  var _organizing = false;
+  Timer? _organizedSave;
 
   late final PracticeController _practiceController;
   Timer? _autoSaveTimer;
@@ -37,6 +50,7 @@ class _DayDetailScreenState extends State<DayDetailScreen> {
     super.initState();
     _minutesController.addListener(_scheduleAutoSave);
     _noteController.addListener(_handleNoteChanged);
+    _organizedController.addListener(_scheduleOrganizedSave);
   }
 
   @override
@@ -46,6 +60,7 @@ class _DayDetailScreenState extends State<DayDetailScreen> {
     if (_loaded) return;
 
     _practiceController = context.read<PracticeController>();
+    _ai = context.read<PracticeAiController?>();
     final log = _practiceController.logForDate(widget.date);
     final minutes = ((log?.durationSeconds ?? 0) / 60).round();
 
@@ -70,7 +85,109 @@ class _DayDetailScreenState extends State<DayDetailScreen> {
     }
     _minutesController.dispose();
     _noteController.dispose();
+    if (_organizedSave?.isActive == true) _persistOrganized();
+    _organizedController.dispose();
     super.dispose();
+  }
+
+  void _scheduleOrganizedSave() {
+    _organizedSave?.cancel();
+    if (_organizing || !_showOrganized || _review == null) return;
+    final composing = _organizedController.value.composing;
+    if (composing.isValid && !composing.isCollapsed) return;
+    _organizedSave = Timer(_autoSaveDelay, _persistOrganized);
+  }
+
+  void _persistOrganized() {
+    _organizedSave?.cancel();
+    final ai = _ai;
+    final review = _review;
+    final note = _organizedController.text;
+    if (ai == null || review == null || note == review.note) return;
+    _review = AiPracticeReview(
+      original: review.original,
+      note: note,
+      planPending: review.planPending,
+    );
+    unawaited(
+      ai.editReview(widget.date, review, note).catchError((Object error) {
+        if (mounted) showAiError(context, error);
+      }),
+    );
+  }
+
+  Future<void> _toggleAi() async {
+    if (_showOrganized) {
+      if (_organizedSave?.isActive == true) _persistOrganized();
+      FocusManager.instance.primaryFocus?.unfocus();
+      setState(() => _showOrganized = false);
+      return;
+    }
+    if (_organizing) return;
+    final composing = _noteController.value.composing;
+    if (composing.isValid && !composing.isCollapsed) {
+      showAiError(context, const DeepSeekException('请先提交输入法中的文字，再点 AI。'));
+      return;
+    }
+    await _runAi();
+  }
+
+  Future<void> _runAi({bool planOnly = false}) async {
+    final ai = _ai;
+    final original = PracticeController.normalizePracticeNote(
+      _noteController.text,
+    );
+    if (ai == null || _organizing) return;
+    if (original.trim().isEmpty) {
+      showAiError(context, const DeepSeekException('先写下或口述今天的练习记录。'));
+      return;
+    }
+    if (_organizedSave?.isActive == true) _persistOrganized();
+    FocusManager.instance.primaryFocus?.unfocus();
+    final titles =
+        context
+            .read<LibraryController?>()
+            ?.items
+            .map((item) => item.title)
+            .toList() ??
+        const <String>[];
+    setState(() => _organizing = true);
+    try {
+      final cached = await ai.readReview(widget.date);
+      if (!mounted) return;
+      if (!planOnly && cached != null && cached.original == original) {
+        _organizedController.text = cached.note;
+        setState(() {
+          _review = cached;
+          _showOrganized = true;
+        });
+        return;
+      }
+      if (!ai.hasKey) {
+        await Navigator.pushNamed(context, AppRoutes.aiSettings);
+        return;
+      }
+      var first = true;
+      await ai.review(
+        date: widget.date,
+        original: original,
+        pieceTitles: titles,
+        planOnly: planOnly,
+        onNote: (review) {
+          if (!mounted) return;
+          if (first) _organizedController.text = review.note;
+          setState(() {
+            _review = review;
+            if (first) _showOrganized = true;
+            first = false;
+          });
+        },
+      );
+    } catch (error) {
+      if (mounted) showAiError(context, error);
+    } finally {
+      if (mounted) setState(() => _organizing = false);
+    }
   }
 
   void _scheduleAutoSave() {
@@ -84,6 +201,14 @@ class _DayDetailScreenState extends State<DayDetailScreen> {
 
   void _handleNoteChanged() {
     if (_hydrating || _formattingNote) return;
+
+    // As in the daily-read editor, let the IME finish composing before changing
+    // the editing value. Clearing composition here can end voice input early.
+    final composing = _noteController.value.composing;
+    if (composing.isValid && !composing.isCollapsed) {
+      _autoSaveTimer?.cancel();
+      return;
+    }
 
     final insertedLineIndent = _insertNoteIndentAfterNewLine();
     if (!insertedLineIndent) {
@@ -250,6 +375,21 @@ class _DayDetailScreenState extends State<DayDetailScreen> {
                 : null,
             icon: const Icon(Icons.add_circle_outline),
           ),
+          if (_ai != null)
+            SizedBox(
+              width: 67,
+              child: TextButton(
+                onPressed: _organizing && !_showOrganized ? null : _toggleAi,
+                style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                child: Text(
+                  _showOrganized
+                      ? '原文'
+                      : _organizing
+                      ? '整理中'
+                      : 'AI',
+                ),
+              ),
+            ),
         ],
       ),
       body: SafeArea(
@@ -268,10 +408,7 @@ class _DayDetailScreenState extends State<DayDetailScreen> {
                 margin: const EdgeInsets.only(top: 10),
                 padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
                 decoration: BoxDecoration(
-                  color: Color.alphaBlend(
-                    colorScheme.primary.withValues(alpha: 0.025),
-                    colorScheme.surface,
-                  ),
+                  color: colorScheme.surface,
                   borderRadius: const BorderRadius.vertical(
                     top: Radius.circular(8),
                   ),
@@ -279,11 +416,27 @@ class _DayDetailScreenState extends State<DayDetailScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const _NotebookTitle(),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _NotebookTitle(organized: _showOrganized),
+                        ),
+                        if (_showOrganized &&
+                            !_organizing &&
+                            _review?.planPending == true)
+                          TextButton(
+                            onPressed: () => _runAi(planOnly: true),
+                            child: const Text('重试清单'),
+                          ),
+                      ],
+                    ),
                     const SizedBox(height: 10),
                     Expanded(
                       child: TextField(
-                        controller: _noteController,
+                        controller: _showOrganized
+                            ? _organizedController
+                            : _noteController,
+                        readOnly: _organizing,
                         expands: true,
                         minLines: null,
                         maxLines: null,
@@ -333,7 +486,7 @@ class _RecordHeader extends StatelessWidget {
 
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.52),
+        color: colorScheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(8),
       ),
       child: Padding(
@@ -348,8 +501,8 @@ class _RecordHeader extends StatelessWidget {
                   Text(
                     '${date.month}月${date.day}日',
                     style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      color: colorScheme.primary,
-                      fontWeight: FontWeight.w800,
+                      color: colorScheme.onSurface,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                   const SizedBox(height: 3),
@@ -378,7 +531,9 @@ class _RecordHeader extends StatelessWidget {
 }
 
 class _NotebookTitle extends StatelessWidget {
-  const _NotebookTitle();
+  const _NotebookTitle({required this.organized});
+
+  final bool organized;
 
   @override
   Widget build(BuildContext context) {
@@ -389,7 +544,7 @@ class _NotebookTitle extends StatelessWidget {
         Icon(Icons.edit_note_rounded, size: 20, color: colorScheme.primary),
         const SizedBox(width: 8),
         Text(
-          '今日笔记',
+          organized ? 'AI 整理稿' : '今日笔记',
           style: Theme.of(
             context,
           ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
@@ -410,7 +565,7 @@ class _DurationEditor extends StatelessWidget {
 
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: colorScheme.primaryContainer.withValues(alpha: 0.72),
+        color: colorScheme.surface,
         borderRadius: BorderRadius.circular(8),
       ),
       child: Padding(
@@ -423,15 +578,15 @@ class _DurationEditor extends StatelessWidget {
             keyboardType: TextInputType.number,
             inputFormatters: [FilteringTextInputFormatter.digitsOnly],
             style: Theme.of(context).textTheme.titleMedium?.copyWith(
-              color: colorScheme.onPrimaryContainer,
-              fontWeight: FontWeight.w800,
+              color: colorScheme.onSurface,
+              fontWeight: FontWeight.w600,
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
             decoration: InputDecoration(
               isDense: true,
               suffixText: ' 分钟',
               suffixStyle: Theme.of(context).textTheme.labelMedium?.copyWith(
-                color: colorScheme.onPrimaryContainer.withValues(alpha: 0.78),
+                color: colorScheme.onSurface.withValues(alpha: 0.78),
                 fontWeight: FontWeight.w700,
               ),
               border: InputBorder.none,

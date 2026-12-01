@@ -120,7 +120,7 @@ class _DateHeader extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
       decoration: BoxDecoration(
         color: colorScheme.surfaceContainerLow,
-        borderRadius: const BorderRadius.vertical(bottom: Radius.circular(24)),
+        borderRadius: const BorderRadius.vertical(bottom: Radius.circular(12)),
       ),
       child: Column(
         children: [
@@ -129,7 +129,7 @@ class _DateHeader extends StatelessWidget {
               Text(
                 '${selectedDay.year}年${selectedDay.month}月',
                 style: textTheme.titleMedium?.copyWith(
-                  color: colorScheme.onSurface.withValues(alpha: 0.7),
+                  color: colorScheme.onSurfaceVariant,
                 ),
               ),
               if (isToday) ...[
@@ -196,7 +196,7 @@ class _DateHeader extends StatelessWidget {
                         ? '已练习 ${AppDateUtils.compactDuration(practiceSeconds)}'
                         : '暂无练习记录',
                     style: textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onSurface.withValues(alpha: 0.5),
+                      color: colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ],

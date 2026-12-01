@@ -547,7 +547,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                   children: [
                     Icon(
                       Icons.library_music_outlined,
-                      color: colorScheme.primary,
+                      color: colorScheme.onSurfaceVariant,
                       size: 24,
                     ),
                     const SizedBox(width: 8),
@@ -649,9 +649,6 @@ class _LibraryScreenState extends State<LibraryScreen>
                         horizontal: 12,
                         vertical: 10,
                       ),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
                     ),
                   ),
                 ],
@@ -692,11 +689,11 @@ class _LibraryScreenState extends State<LibraryScreen>
                     width: 34,
                     height: 34,
                     decoration: BoxDecoration(
-                      color: colorScheme.surfaceContainerHighest,
+                      color: colorScheme.surfaceContainerLow,
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(
                         color: colorScheme.outlineVariant,
-                        width: 0.5,
+                        width: 1,
                       ),
                     ),
                     child: CustomPaint(
@@ -776,24 +773,33 @@ class _CategoryChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
 
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: selected
-              ? colorScheme.primary
-              : colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(16),
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: Material(
+        color: selected ? colorScheme.primaryContainer : colorScheme.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: BorderSide(color: colorScheme.outlineVariant),
         ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 13,
-            color: selected
-                ? colorScheme.onPrimary
-                : colorScheme.onSurfaceVariant,
-            fontWeight: selected ? FontWeight.w500 : FontWeight.normal,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 36),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  color: selected
+                      ? colorScheme.onPrimaryContainer
+                      : colorScheme.onSurfaceVariant,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                ),
+              ),
+            ),
           ),
         ),
       ),
@@ -868,6 +874,8 @@ class _LibraryTile extends StatelessWidget {
 
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      color: colorScheme.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       child: ListTile(
         onTap: onOpen,
         contentPadding: const EdgeInsets.only(left: 8, right: 0),
@@ -876,16 +884,12 @@ class _LibraryTile extends StatelessWidget {
           width: 30,
           height: 30,
           decoration: BoxDecoration(
-            color: item.isPdf
-                ? colorScheme.primaryContainer
-                : colorScheme.tertiaryContainer,
+            color: colorScheme.surfaceContainerHigh,
             borderRadius: BorderRadius.circular(6),
           ),
           child: Icon(
             item.isPdf ? Icons.picture_as_pdf : Icons.image,
-            color: item.isPdf
-                ? colorScheme.onPrimaryContainer
-                : colorScheme.onTertiaryContainer,
+            color: colorScheme.onSurfaceVariant,
             size: 16,
           ),
         ),
@@ -1246,11 +1250,15 @@ class _CategoryManageSheetState extends State<_CategoryManageSheet>
                 tile = Container(
                   margin: const EdgeInsets.only(bottom: 8),
                   decoration: BoxDecoration(
-                    color: colorScheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(12),
+                    color: colorScheme.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: colorScheme.outlineVariant),
                   ),
                   child: ListTile(
-                    leading: Icon(Icons.select_all, color: colorScheme.primary),
+                    leading: Icon(
+                      Icons.select_all,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
                     title: const Text(
                       '全部',
                       style: TextStyle(fontWeight: FontWeight.w500),
@@ -1274,13 +1282,14 @@ class _CategoryManageSheetState extends State<_CategoryManageSheet>
                 tile = Container(
                   margin: const EdgeInsets.only(bottom: 8),
                   decoration: BoxDecoration(
-                    color: colorScheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(12),
+                    color: colorScheme.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: colorScheme.outlineVariant),
                   ),
                   child: ListTile(
                     leading: Icon(
                       Icons.folder_outlined,
-                      color: colorScheme.primary,
+                      color: colorScheme.onSurfaceVariant,
                     ),
                     title: Text(category.name),
                     subtitle: Text(

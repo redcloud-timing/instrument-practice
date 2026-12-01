@@ -4,8 +4,9 @@ import 'package:provider/provider.dart';
 import '../../controllers/pitch_trace_controller.dart';
 import '../../models/pitch_trace_recording.dart';
 import '../../routes/app_routes.dart';
+import 'recording_report_screen.dart';
 
-enum _RecordingAction { rename, note, delete }
+enum _RecordingAction { report, rename, note, delete }
 
 class RecordingsListSheet extends StatefulWidget {
   const RecordingsListSheet({super.key});
@@ -31,35 +32,32 @@ class _RecordingsListSheetState extends State<RecordingsListSheet> {
       maxChildSize: 0.85,
       expand: false,
       builder: (context, scrollController) {
-        if (recordings.isEmpty) {
-          return Padding(
-            padding: const EdgeInsets.all(32),
-            child: Column(
-              children: [
-                Icon(
-                  Icons.mic_off,
-                  size: 40,
-                  color: Theme.of(context).colorScheme.outlineVariant,
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  '暂无录音',
-                  style: TextStyle(
-                    color: Theme.of(context).colorScheme.outline,
-                  ),
-                ),
-              ],
-            ),
-          );
-        }
-
-        return ListView.separated(
+        final hasReports = controller.reports != null;
+        return ListView.builder(
           controller: scrollController,
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-          itemCount: recordings.length,
-          separatorBuilder: (_, _) => const Divider(height: 1),
+          itemCount: 1 + (recordings.isEmpty ? 1 : recordings.length),
           itemBuilder: (context, index) {
-            final rec = recordings[index];
+            if (index == 0) {
+              return ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('录音记录'),
+                trailing: hasReports
+                    ? TextButton.icon(
+                        onPressed: () => Navigator.pushNamed(
+                          context,
+                          AppRoutes.recordingReports,
+                        ),
+                        icon: const Icon(Icons.assessment_outlined),
+                        label: const Text('练习报告'),
+                      )
+                    : null,
+              );
+            }
+            if (recordings.isEmpty) {
+              return const ListTile(title: Text('暂无录音'));
+            }
+            final rec = recordings[index - 1];
             final isPlaying =
                 controller.isPlaying && controller.playingPath == rec.path;
             final date = DateTime.fromMillisecondsSinceEpoch(rec.lastModified);
@@ -122,6 +120,13 @@ class _RecordingsListSheetState extends State<RecordingsListSheet> {
                     icon: const Icon(Icons.more_vert, size: 20),
                     onSelected: (action) {
                       switch (action) {
+                        case _RecordingAction.report:
+                          Navigator.pushNamed(
+                            context,
+                            AppRoutes.recordingReport,
+                            arguments: RecordingReportSource.audio(rec.path),
+                          );
+                          break;
                         case _RecordingAction.rename:
                           _renameRecording(context, rec);
                           break;
@@ -129,12 +134,21 @@ class _RecordingsListSheetState extends State<RecordingsListSheet> {
                           _editRecordingNote(context, rec);
                           break;
                         case _RecordingAction.delete:
-                          controller.deleteRecording(rec.path);
+                          _deleteRecording(context, rec);
                           break;
                       }
                     },
-                    itemBuilder: (context) => const [
-                      PopupMenuItem(
+                    itemBuilder: (context) => [
+                      if (hasReports)
+                        const PopupMenuItem(
+                          value: _RecordingAction.report,
+                          child: ListTile(
+                            leading: Icon(Icons.assessment_outlined),
+                            title: Text('查看报告'),
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                        ),
+                      const PopupMenuItem(
                         value: _RecordingAction.rename,
                         child: ListTile(
                           leading: Icon(Icons.drive_file_rename_outline),
@@ -142,7 +156,7 @@ class _RecordingsListSheetState extends State<RecordingsListSheet> {
                           contentPadding: EdgeInsets.zero,
                         ),
                       ),
-                      PopupMenuItem(
+                      const PopupMenuItem(
                         value: _RecordingAction.note,
                         child: ListTile(
                           leading: Icon(Icons.sticky_note_2_outlined),
@@ -150,7 +164,7 @@ class _RecordingsListSheetState extends State<RecordingsListSheet> {
                           contentPadding: EdgeInsets.zero,
                         ),
                       ),
-                      PopupMenuItem(
+                      const PopupMenuItem(
                         value: _RecordingAction.delete,
                         child: ListTile(
                           leading: Icon(Icons.delete_outline),
@@ -167,6 +181,50 @@ class _RecordingsListSheetState extends State<RecordingsListSheet> {
         );
       },
     );
+  }
+
+  Future<void> _deleteRecording(
+    BuildContext context,
+    PitchTraceRecording rec,
+  ) async {
+    final controller = context.read<PitchTraceController>();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('删除录音？'),
+        content: Text(
+          controller.reports == null
+              ? '删除后无法回听。'
+              : '练习报告和轨迹会保留在「练习报告」里。删除后无法回听。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await controller.deleteRecording(rec.path);
+      if (context.mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(controller.reports == null ? '录音已删除' : '录音已删除，报告已保留'),
+          ),
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        messenger.showSnackBar(const SnackBar(content: Text('删除未完成，请稍后重试。')));
+      }
+    }
   }
 
   Future<void> _renameRecording(
@@ -265,6 +323,13 @@ class RecordingPlaybackBar extends StatelessWidget {
         ? '${totalSec ~/ 60}:${(totalSec % 60).toString().padLeft(2, '0')}'
         : '--:--';
     final sliderMax = totalMs > 0 ? totalMs.toDouble() : 1.0;
+    final positionText = Text(
+      '$posStr / $totalStr',
+      style: TextStyle(
+        fontSize: 11,
+        color: Theme.of(context).colorScheme.outline,
+      ),
+    );
 
     return Card(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
@@ -274,53 +339,62 @@ class RecordingPlaybackBar extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Row(
-              children: [
-                IconButton(
-                  onPressed: isPaused ? onResume : onPause,
-                  icon: Icon(
-                    isPaused ? Icons.play_arrow : Icons.pause,
-                    size: 22,
-                    color: Theme.of(context).colorScheme.primary,
-                  ),
-                  style: IconButton.styleFrom(
-                    minimumSize: const Size(36, 36),
-                    padding: EdgeInsets.zero,
-                  ),
-                ),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: Text(
-                    name,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final compact = constraints.maxWidth < 240;
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        IconButton(
+                          onPressed: isPaused ? onResume : onPause,
+                          icon: Icon(
+                            isPaused ? Icons.play_arrow : Icons.pause,
+                            size: 22,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                          style: IconButton.styleFrom(
+                            minimumSize: const Size(36, 36),
+                            padding: EdgeInsets.zero,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            name,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (!compact) positionText,
+                        IconButton(
+                          onPressed: onStop,
+                          icon: Icon(
+                            Icons.stop,
+                            size: 20,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.error.withValues(alpha: 0.7),
+                          ),
+                          style: IconButton.styleFrom(
+                            minimumSize: const Size(36, 36),
+                            padding: EdgeInsets.zero,
+                          ),
+                        ),
+                      ],
                     ),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                Text(
-                  '$posStr / $totalStr',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: Theme.of(context).colorScheme.outline,
-                  ),
-                ),
-                IconButton(
-                  onPressed: onStop,
-                  icon: Icon(
-                    Icons.stop,
-                    size: 20,
-                    color: Theme.of(
-                      context,
-                    ).colorScheme.error.withValues(alpha: 0.7),
-                  ),
-                  style: IconButton.styleFrom(
-                    minimumSize: const Size(36, 36),
-                    padding: EdgeInsets.zero,
-                  ),
-                ),
-              ],
+                    if (compact)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: positionText,
+                      ),
+                  ],
+                );
+              },
             ),
             SliderTheme(
               data: SliderThemeData(
@@ -359,6 +433,7 @@ class LatestRecordingChip extends StatelessWidget {
     required this.onPlay,
     required this.onStop,
     required this.onViewAll,
+    this.onReport,
   });
 
   final String name;
@@ -368,6 +443,7 @@ class LatestRecordingChip extends StatelessWidget {
   final VoidCallback onPlay;
   final VoidCallback onStop;
   final VoidCallback? onViewAll;
+  final VoidCallback? onReport;
 
   @override
   Widget build(BuildContext context) {
@@ -404,6 +480,16 @@ class LatestRecordingChip extends StatelessWidget {
                 padding: EdgeInsets.zero,
               ),
             ),
+            if (onReport != null)
+              IconButton(
+                onPressed: onReport,
+                tooltip: '查看报告',
+                icon: const Icon(Icons.assessment_outlined, size: 19),
+                style: IconButton.styleFrom(
+                  minimumSize: const Size(36, 36),
+                  padding: EdgeInsets.zero,
+                ),
+              ),
             if (onViewAll != null)
               IconButton(
                 onPressed: onViewAll,

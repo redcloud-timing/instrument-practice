@@ -1,6 +1,7 @@
 import 'package:flute_practice/models/category.dart';
 import 'package:flute_practice/models/practice_log.dart';
 import 'package:flute_practice/services/database_service.dart';
+import 'package:flute_practice/utils/app_constants.dart';
 
 class MockDatabaseService implements DatabaseService {
   final Map<String, String> _settings = {};
@@ -68,6 +69,11 @@ class MockDatabaseService implements DatabaseService {
   }
 
   @override
+  Future<List<String>> settingKeysWithPrefix(String prefix) async =>
+      _settings.keys.where((key) => key.startsWith(prefix)).toList()
+        ..sort((a, b) => b.compareTo(a));
+
+  @override
   Future<void> setSetting(String key, String value) async {
     _settings[key] = value;
   }
@@ -75,6 +81,27 @@ class MockDatabaseService implements DatabaseService {
   @override
   Future<void> deleteSetting(String key) async {
     _settings.remove(key);
+  }
+
+  @override
+  Future<String> updateSetting(
+    String key,
+    String Function(String?) update,
+  ) async => _settings[key] = update(_settings[key]);
+
+  @override
+  Future<void> finishPracticeTimer({
+    required String date,
+    required int seconds,
+    required Map<String, int> projectSeconds,
+  }) async {
+    await addDurationToDate(practiceDate: date, addedSeconds: seconds);
+    for (final entry in projectSeconds.entries) {
+      final key = DatabaseService.projectDurationKey(entry.key);
+      _settings[key] =
+          '${(int.tryParse(_settings[key] ?? '') ?? 0) + entry.value}';
+    }
+    await deleteSetting(AppConstants.timerStartKey);
   }
 
   // ==================== 栏目管理 ====================

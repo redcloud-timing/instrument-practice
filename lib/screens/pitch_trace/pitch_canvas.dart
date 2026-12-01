@@ -5,8 +5,9 @@ import 'package:flutter/material.dart';
 import '../../models/musical_scale.dart';
 import '../../models/pitch_reading.dart';
 import '../pitch_trace_screen.dart';
+import 'pitch_viewport.dart';
 
-const _noteMargin = 48.0;
+const _noteMargin = PitchViewport.noteMargin;
 
 class PlaybackPositionLine extends StatelessWidget {
   const PlaybackPositionLine({
@@ -16,6 +17,7 @@ class PlaybackPositionLine extends StatelessWidget {
     required this.cursorTimestamp,
     required this.visibleDurationMs,
     required this.colors,
+    this.noteMargin = _noteMargin,
   });
 
   final int playbackPositionMs;
@@ -23,6 +25,7 @@ class PlaybackPositionLine extends StatelessWidget {
   final int cursorTimestamp;
   final int visibleDurationMs;
   final PitchCanvasColors colors;
+  final double noteMargin;
 
   @override
   Widget build(BuildContext context) {
@@ -33,6 +36,7 @@ class PlaybackPositionLine extends StatelessWidget {
         colors: colors,
         cursorTimestamp: cursorTimestamp,
         visibleDurationMs: visibleDurationMs,
+        noteMargin: noteMargin,
       ),
       size: Size.infinite,
     );
@@ -46,6 +50,7 @@ class PlaybackPositionPainter extends CustomPainter {
     required this.cursorTimestamp,
     required this.visibleDurationMs,
     required this.colors,
+    this.noteMargin = _noteMargin,
   });
 
   final int playbackPositionMs;
@@ -53,10 +58,10 @@ class PlaybackPositionPainter extends CustomPainter {
   final int cursorTimestamp;
   final int visibleDurationMs;
   final PitchCanvasColors colors;
+  final double noteMargin;
 
   @override
   void paint(Canvas canvas, Size size) {
-    const noteMargin = _noteMargin;
     final plotWidth = size.width - noteMargin;
     final playbackTs = recordingFirstMs + playbackPositionMs;
     final age = (cursorTimestamp - playbackTs) / visibleDurationMs;
@@ -80,7 +85,12 @@ class PlaybackPositionPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant PlaybackPositionPainter oldDelegate) {
-    return oldDelegate.playbackPositionMs != playbackPositionMs;
+    return oldDelegate.playbackPositionMs != playbackPositionMs ||
+        oldDelegate.noteMargin != noteMargin ||
+        oldDelegate.cursorTimestamp != cursorTimestamp ||
+        oldDelegate.visibleDurationMs != visibleDurationMs ||
+        oldDelegate.recordingFirstMs != recordingFirstMs ||
+        oldDelegate.colors != colors;
   }
 }
 
@@ -94,6 +104,7 @@ class TimeAxis extends StatelessWidget {
     required this.historyNotEmpty,
     required this.recordingStartMs,
     required this.colors,
+    this.noteMargin = _noteMargin,
   });
 
   final int? cursorTimestamp;
@@ -103,6 +114,7 @@ class TimeAxis extends StatelessWidget {
   final bool historyNotEmpty;
   final int? recordingStartMs;
   final PitchCanvasColors colors;
+  final double noteMargin;
 
   @override
   Widget build(BuildContext context) {
@@ -111,7 +123,9 @@ class TimeAxis extends StatelessWidget {
     return SizedBox(
       height: 24,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8),
+        padding: EdgeInsets.symmetric(
+          horizontal: noteMargin == PitchViewport.pianoWidth ? 0 : 8,
+        ),
         child: CustomPaint(
           painter: TimeAxisPainter(
             cursorTimestamp: cursorTimestamp,
@@ -119,6 +133,7 @@ class TimeAxis extends StatelessWidget {
             scrollOffsetMs: scrollOffsetMs,
             recordingStartMs: recordingStartMs,
             colors: colors,
+            noteMargin: noteMargin,
           ),
           size: Size.infinite,
         ),
@@ -134,6 +149,7 @@ class TimeAxisPainter extends CustomPainter {
     required this.scrollOffsetMs,
     required this.recordingStartMs,
     required this.colors,
+    this.noteMargin = _noteMargin,
   });
 
   final int? cursorTimestamp;
@@ -141,6 +157,7 @@ class TimeAxisPainter extends CustomPainter {
   final double scrollOffsetMs;
   final int? recordingStartMs;
   final PitchCanvasColors colors;
+  final double noteMargin;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -149,13 +166,12 @@ class TimeAxisPainter extends CustomPainter {
 
     final w = size.width;
     final h = size.height;
-    const noteMargin = _noteMargin;
     final plotWidth = w - noteMargin;
     final recStart = recordingStartMs;
     final leftEdge = cursor - visibleDurationMs;
 
     canvas.drawLine(
-      const Offset(noteMargin, 0),
+      Offset(noteMargin, 0),
       Offset(w, 0),
       Paint()
         ..color = colors.separator
@@ -229,7 +245,9 @@ class TimeAxisPainter extends CustomPainter {
     return oldDelegate.cursorTimestamp != cursorTimestamp ||
         oldDelegate.visibleDurationMs != visibleDurationMs ||
         oldDelegate.scrollOffsetMs != scrollOffsetMs ||
-        oldDelegate.recordingStartMs != recordingStartMs;
+        oldDelegate.recordingStartMs != recordingStartMs ||
+        oldDelegate.noteMargin != noteMargin ||
+        oldDelegate.colors != colors;
   }
 }
 
@@ -261,6 +279,8 @@ class PitchCanvasPainter extends CustomPainter {
     required this.highlightedMidi,
     this.greenThresholdCents = 5.0,
     this.yellowThresholdCents = 15.0,
+    this.noteMargin = _noteMargin,
+    this.showNoteLabels = true,
   });
 
   final List<PitchReading> history;
@@ -281,10 +301,13 @@ class PitchCanvasPainter extends CustomPainter {
   final int? highlightedMidi;
   final double greenThresholdCents;
   final double yellowThresholdCents;
+  final double noteMargin;
+  final bool showNoteLabels;
 
   double get _effMinMidi => minMidi + verticalOffsetSemitones;
   double get _effMaxMidi => maxMidi + verticalOffsetSemitones;
-  double get _effSemitones => _effMaxMidi - _effMinMidi;
+  PitchViewport get _viewport =>
+      PitchViewport(minMidi: _effMinMidi, maxMidi: _effMaxMidi);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -335,15 +358,13 @@ class PitchCanvasPainter extends CustomPainter {
   }
 
   void _drawGrid(Canvas canvas, double w, double h) {
-    const noteMargin = _noteMargin;
-    final noteHeight = h / _effSemitones;
     final firstVisibleMidi = _effMinMidi.ceil();
     final lastVisibleMidi = _effMaxMidi.floor();
     final scaleNotes = scale.noteIndices();
     final rootIdx = noteNames.indexOf(scale.root);
 
     for (var midi = firstVisibleMidi; midi <= lastVisibleMidi; midi++) {
-      final y = h - (midi - _effMinMidi + 0.5) * noteHeight;
+      final y = _viewport.yForMidi(midi.toDouble(), h);
       if (y < -20 || y > h + 20) continue;
       final isRoot = midi % 12 == rootIdx;
       final inScale = scaleNotes.contains(midi % 12);
@@ -374,55 +395,59 @@ class PitchCanvasPainter extends CustomPainter {
       );
     }
 
-    for (var midi = firstVisibleMidi; midi <= lastVisibleMidi; midi++) {
-      final y = h - (midi - _effMinMidi + 0.5) * noteHeight;
-      if (y < -20 || y > h + 20) continue;
-      final name = '${noteNames[midi % 12]}${midi ~/ 12 - 1}';
-      final isRoot = midi % 12 == rootIdx;
-      final inScale = scaleNotes.contains(midi % 12);
-      final isHighlighted = highlightedMidi == midi;
+    if (showNoteLabels) {
+      for (var midi = firstVisibleMidi; midi <= lastVisibleMidi; midi++) {
+        final y = _viewport.yForMidi(midi.toDouble(), h);
+        if (y < -20 || y > h + 20) continue;
+        final name = '${noteNames[midi % 12]}${midi ~/ 12 - 1}';
+        final isRoot = midi % 12 == rootIdx;
+        final inScale = scaleNotes.contains(midi % 12);
+        final isHighlighted = highlightedMidi == midi;
 
-      final tp = TextPainter(
-        text: TextSpan(
-          text: name,
-          style: TextStyle(
-            color: isHighlighted
-                ? colors.pitchLine
-                : isRoot
-                ? colors.labelRoot
-                : inScale
-                ? colors.labelInScale
-                : colors.labelOther,
-            fontSize: isHighlighted ? 13 : (isRoot ? 12 : (inScale ? 11 : 10)),
-            fontWeight: isHighlighted
-                ? FontWeight.w800
-                : isRoot
-                ? FontWeight.w700
-                : inScale
-                ? FontWeight.w600
-                : FontWeight.normal,
+        final tp = TextPainter(
+          text: TextSpan(
+            text: name,
+            style: TextStyle(
+              color: isHighlighted
+                  ? colors.pitchLine
+                  : isRoot
+                  ? colors.labelRoot
+                  : inScale
+                  ? colors.labelInScale
+                  : colors.labelOther,
+              fontSize: isHighlighted
+                  ? 13
+                  : (isRoot ? 12 : (inScale ? 11 : 10)),
+              fontWeight: isHighlighted
+                  ? FontWeight.w800
+                  : isRoot
+                  ? FontWeight.w700
+                  : inScale
+                  ? FontWeight.w600
+                  : FontWeight.normal,
+            ),
           ),
-        ),
-        textDirection: TextDirection.ltr,
-      );
-      tp.layout(maxWidth: noteMargin - 4);
-      if (isHighlighted) {
-        final rect = RRect.fromRectAndRadius(
-          Rect.fromLTWH(
-            1,
-            y - tp.height / 2 - 2,
-            noteMargin - 5,
-            tp.height + 4,
-          ),
-          const Radius.circular(4),
+          textDirection: TextDirection.ltr,
         );
-        canvas.drawRRect(rect, Paint()..color = colors.highlightNoteBg);
+        tp.layout(maxWidth: noteMargin - 4);
+        if (isHighlighted) {
+          final rect = RRect.fromRectAndRadius(
+            Rect.fromLTWH(
+              1,
+              y - tp.height / 2 - 2,
+              noteMargin - 5,
+              tp.height + 4,
+            ),
+            const Radius.circular(4),
+          );
+          canvas.drawRRect(rect, Paint()..color = colors.highlightNoteBg);
+        }
+        tp.paint(canvas, Offset(2, y - tp.height / 2));
       }
-      tp.paint(canvas, Offset(2, y - tp.height / 2));
     }
 
     canvas.drawLine(
-      const Offset(noteMargin, 0),
+      Offset(noteMargin, 0),
       Offset(noteMargin, h),
       Paint()
         ..color = colors.separator
@@ -503,7 +528,6 @@ class PitchCanvasPainter extends CustomPainter {
     int cursor,
     List<PitchReading> source,
   ) {
-    const noteMargin = _noteMargin;
     final plotWidth = w - noteMargin;
     final leftEdge = cursor - visibleDurationMs;
     final points = <_PitchPoint>[];
@@ -542,9 +566,7 @@ class PitchCanvasPainter extends CustomPainter {
   }
 
   double _yForMidi(double midi, double h) {
-    final normalized =
-        (midi - _effMinMidi + 0.5).clamp(0.0, _effSemitones) / _effSemitones;
-    return h - normalized * h;
+    return _viewport.yForMidi(midi, h).clamp(0.0, h);
   }
 
   @override
@@ -564,6 +586,8 @@ class PitchCanvasPainter extends CustomPainter {
         oldDelegate.referenceA4Hz != referenceA4Hz ||
         oldDelegate.highlightedMidi != highlightedMidi ||
         oldDelegate.greenThresholdCents != greenThresholdCents ||
-        oldDelegate.yellowThresholdCents != yellowThresholdCents;
+        oldDelegate.yellowThresholdCents != yellowThresholdCents ||
+        oldDelegate.noteMargin != noteMargin ||
+        oldDelegate.showNoteLabels != showNoteLabels;
   }
 }

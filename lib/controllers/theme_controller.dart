@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
-
+import '../models/app_appearance.dart';
 import '../services/database_service.dart';
+import '../theme/theme_presets.dart';
 import '../utils/app_constants.dart';
 
 enum PracticeImageRevealStyle { gentle, balanced, vivid }
@@ -49,419 +51,231 @@ extension PracticeImageRevealStyleInfo on PracticeImageRevealStyle {
   }
 }
 
-class ThemeAmbience {
-  const ThemeAmbience({
-    required this.id,
-    required this.name,
-    required this.description,
-    required this.icon,
-    required this.seedColor,
-    required this.accentColor,
-    required this.warmColor,
-    required this.lightBackground,
-    required this.lightSurface,
-    required this.lightSurfaceAlt,
-    required this.darkBackground,
-    required this.darkSurface,
-    required this.darkSurfaceAlt,
-  });
-
-  static const customId = 'custom';
-
-  static const all = <ThemeAmbience>[
-    ThemeAmbience(
-      id: 'lotus_morning',
-      name: '清晨荷风',
-      description: '浅绿、淡粉、明亮练习感',
-      icon: Icons.local_florist_outlined,
-      seedColor: Color(0xFF99FF99),
-      accentColor: Color(0xFFF08FB1),
-      warmColor: Color(0xFFE9B949),
-      lightBackground: Color(0xFFF5FBF3),
-      lightSurface: Color(0xFFFFFFFF),
-      lightSurfaceAlt: Color(0xFFE8F6E8),
-      darkBackground: Color(0xFF101A13),
-      darkSurface: Color(0xFF17231B),
-      darkSurfaceAlt: Color(0xFF213528),
-    ),
-    ThemeAmbience(
-      id: 'ink_celadon',
-      name: '水墨青瓷',
-      description: '青绿、瓷白、安静东方感',
-      icon: Icons.water_drop_outlined,
-      seedColor: Color(0xFF2E7D6B),
-      accentColor: Color(0xFF5B8EA7),
-      warmColor: Color(0xFFC8A34A),
-      lightBackground: Color(0xFFF4F8F6),
-      lightSurface: Color(0xFFFFFEFA),
-      lightSurfaceAlt: Color(0xFFDFECE8),
-      darkBackground: Color(0xFF0D1716),
-      darkSurface: Color(0xFF142321),
-      darkSurfaceAlt: Color(0xFF203633),
-    ),
-    ThemeAmbience(
-      id: 'moon_lotus',
-      name: '月下蓝莲',
-      description: '蓝紫、银白、夜间专注',
-      icon: Icons.nights_stay_outlined,
-      seedColor: Color(0xFF6FA8FF),
-      accentColor: Color(0xFFB497FF),
-      warmColor: Color(0xFFECC56F),
-      lightBackground: Color(0xFFF4F7FD),
-      lightSurface: Color(0xFFFFFFFF),
-      lightSurfaceAlt: Color(0xFFE4EBFA),
-      darkBackground: Color(0xFF0D1220),
-      darkSurface: Color(0xFF151C2E),
-      darkSurfaceAlt: Color(0xFF222C45),
-    ),
-    ThemeAmbience(
-      id: 'amber_stage',
-      name: '暮色琥珀',
-      description: '琥珀、松绿、温暖舞台光',
-      icon: Icons.wb_sunny_outlined,
-      seedColor: Color(0xFFC97924),
-      accentColor: Color(0xFF44735E),
-      warmColor: Color(0xFFE5B64C),
-      lightBackground: Color(0xFFFFF8EE),
-      lightSurface: Color(0xFFFFFDF8),
-      lightSurfaceAlt: Color(0xFFF7E7CF),
-      darkBackground: Color(0xFF1D140B),
-      darkSurface: Color(0xFF2A1D11),
-      darkSurfaceAlt: Color(0xFF3B2A18),
-    ),
-    ThemeAmbience(
-      id: 'rose_room',
-      name: '玫瑰练习室',
-      description: '玫瑰、紫调、柔和明快',
-      icon: Icons.favorite_border,
-      seedColor: Color(0xFFD35D83),
-      accentColor: Color(0xFF8E79D8),
-      warmColor: Color(0xFFE7B05E),
-      lightBackground: Color(0xFFFFF5F7),
-      lightSurface: Color(0xFFFFFFFF),
-      lightSurfaceAlt: Color(0xFFF6DEE6),
-      darkBackground: Color(0xFF1D1018),
-      darkSurface: Color(0xFF2B1823),
-      darkSurfaceAlt: Color(0xFF3E2332),
-    ),
-    ThemeAmbience(
-      id: 'turquoise_lake',
-      name: '松石湖面',
-      description: '松石、湖蓝、清爽通透',
-      icon: Icons.waves_outlined,
-      seedColor: Color(0xFF00A6A6),
-      accentColor: Color(0xFF3D8BFD),
-      warmColor: Color(0xFFECC96D),
-      lightBackground: Color(0xFFF0FBFA),
-      lightSurface: Color(0xFFFFFFFF),
-      lightSurfaceAlt: Color(0xFFD9F0EF),
-      darkBackground: Color(0xFF071A1C),
-      darkSurface: Color(0xFF0F2729),
-      darkSurfaceAlt: Color(0xFF183B3E),
-    ),
-    ThemeAmbience(
-      id: 'wisteria_night',
-      name: '紫藤夜练',
-      description: '紫藤、洋红、沉静但有张力',
-      icon: Icons.auto_awesome_outlined,
-      seedColor: Color(0xFF7D67D8),
-      accentColor: Color(0xFFE07AA4),
-      warmColor: Color(0xFFECC06A),
-      lightBackground: Color(0xFFF8F5FF),
-      lightSurface: Color(0xFFFFFFFF),
-      lightSurfaceAlt: Color(0xFFE9E2FA),
-      darkBackground: Color(0xFF120F1F),
-      darkSurface: Color(0xFF1E1831),
-      darkSurfaceAlt: Color(0xFF2D2448),
-    ),
-    ThemeAmbience(
-      id: 'ink_gray',
-      name: '极简墨灰',
-      description: '墨灰、鼠尾草、克制耐看',
-      icon: Icons.contrast_outlined,
-      seedColor: Color(0xFF4D6470),
-      accentColor: Color(0xFF8BA494),
-      warmColor: Color(0xFFC6A15D),
-      lightBackground: Color(0xFFF7F7F4),
-      lightSurface: Color(0xFFFFFFFF),
-      lightSurfaceAlt: Color(0xFFE7E9E4),
-      darkBackground: Color(0xFF101315),
-      darkSurface: Color(0xFF1A1E20),
-      darkSurfaceAlt: Color(0xFF292F31),
-    ),
-  ];
-
-  static ThemeAmbience? byId(String? id) {
-    if (id == null || id.isEmpty) return null;
-    for (final ambience in all) {
-      if (ambience.id == id) return ambience;
-    }
-    return null;
-  }
-
-  static ThemeAmbience? matchingColor(Color color) {
-    for (final ambience in all) {
-      if (_sameColor(ambience.seedColor, color)) return ambience;
-    }
-    return null;
-  }
-
-  static ThemeAmbience custom(Color seedColor) {
-    final hsl = HSLColor.fromColor(seedColor);
-    final lightSurfaceAlt = hsl
-        .withSaturation((hsl.saturation * 0.42).clamp(0.08, 0.48))
-        .withLightness(0.90)
-        .toColor();
-    final darkSurfaceAlt = hsl
-        .withSaturation((hsl.saturation * 0.35).clamp(0.10, 0.46))
-        .withLightness(0.20)
-        .toColor();
-
-    return ThemeAmbience(
-      id: customId,
-      name: '自定义颜色',
-      description: '跟随你输入的主色自动生成',
-      icon: Icons.palette_outlined,
-      seedColor: seedColor,
-      accentColor: HSLColor.fromAHSL(
-        1,
-        (hsl.hue + 42) % 360,
-        (hsl.saturation * 0.72).clamp(0.20, 0.70),
-        0.56,
-      ).toColor(),
-      warmColor: HSLColor.fromAHSL(
-        1,
-        (hsl.hue + 105) % 360,
-        0.54,
-        0.62,
-      ).toColor(),
-      lightBackground: hsl
-          .withSaturation((hsl.saturation * 0.24).clamp(0.04, 0.30))
-          .withLightness(0.97)
-          .toColor(),
-      lightSurface: const Color(0xFFFFFFFF),
-      lightSurfaceAlt: lightSurfaceAlt,
-      darkBackground: hsl
-          .withSaturation((hsl.saturation * 0.22).clamp(0.08, 0.28))
-          .withLightness(0.08)
-          .toColor(),
-      darkSurface: hsl
-          .withSaturation((hsl.saturation * 0.20).clamp(0.08, 0.30))
-          .withLightness(0.12)
-          .toColor(),
-      darkSurfaceAlt: darkSurfaceAlt,
-    );
-  }
-
-  final String id;
-  final String name;
-  final String description;
-  final IconData icon;
-  final Color seedColor;
-  final Color accentColor;
-  final Color warmColor;
-  final Color lightBackground;
-  final Color lightSurface;
-  final Color lightSurfaceAlt;
-  final Color darkBackground;
-  final Color darkSurface;
-  final Color darkSurfaceAlt;
-
-  List<Color> get swatches => [
-    seedColor,
-    accentColor,
-    warmColor,
-    lightSurfaceAlt,
-  ];
-}
-
+/// Independent light/dark appearances, persisted in a single versioned setting.
 class ThemeController extends ChangeNotifier {
   ThemeController(this._databaseService);
-
+  static const defaultPresetId = 'everforest';
+  static const _settingsVersion = 2;
   final DatabaseService _databaseService;
-  static const Color defaultColor = Color(0xFF99FF99);
-
-  Color _themeColor = defaultColor;
-  Color get themeColor => _themeColor;
-
-  String _ambienceId = ThemeAmbience.all.first.id;
-  String get ambienceId => _ambienceId;
-  ThemeAmbience get ambience {
-    return ThemeAmbience.byId(_ambienceId) ?? ThemeAmbience.custom(_themeColor);
-  }
-
+  AppAppearance _light = AppThemePresets.byId(defaultPresetId).light!;
+  AppAppearance _dark = AppThemePresets.byId(defaultPresetId).dark!;
   ThemeMode _themeMode = ThemeMode.system;
-  ThemeMode get themeMode => _themeMode;
-
   PracticeImageRevealStyle _imageRevealStyle =
       PracticeImageRevealStyle.balanced;
+  bool _isLoading = true;
+  Future<void> _writes = Future<void>.value();
+
+  ThemeMode get themeMode => _themeMode;
+  bool get isLoading => _isLoading;
   PracticeImageRevealStyle get imageRevealStyle => _imageRevealStyle;
   PracticeImageRevealProfile get imageRevealProfile =>
       _imageRevealStyle.profile;
-
-  bool _isLoading = true;
-  bool get isLoading => _isLoading;
+  AppAppearance appearanceFor(Brightness brightness) =>
+      brightness == Brightness.light ? _light : _dark;
 
   Future<void> init() async {
-    final savedAmbienceId = await _databaseService.getSetting(
-      AppConstants.themeAmbienceKey,
-    );
-    final savedColor = await _databaseService.getSetting(
-      AppConstants.themeColorKey,
-    );
-    final savedThemeMode = await _databaseService.getSetting(
-      AppConstants.themeModeKey,
-    );
-    final savedRevealStyle = await _databaseService.getSetting(
-      AppConstants.imageRevealStyleKey,
-    );
-
-    final savedAmbience = ThemeAmbience.byId(savedAmbienceId);
-    if (savedAmbience != null) {
-      _ambienceId = savedAmbience.id;
-      _themeColor = savedAmbience.seedColor;
-    } else if (savedColor != null && savedColor.isNotEmpty) {
-      final color = parseHex(savedColor);
-      if (color != null) {
-        final matchingAmbience = ThemeAmbience.matchingColor(color);
-        _themeColor = color;
-        _ambienceId = matchingAmbience?.id ?? ThemeAmbience.customId;
+    // Retain existing mode/image preferences. Retire ambience palettes in
+    // favour of Everforest defaults without deleting legacy settings or data.
+    final values = await Future.wait([
+      _databaseService.getSetting(AppConstants.appearanceSettingsKey),
+      _databaseService.getSetting(AppConstants.themeModeKey),
+      _databaseService.getSetting(AppConstants.imageRevealStyleKey),
+    ]);
+    _themeMode = _modeFromName(values[1]) ?? ThemeMode.system;
+    for (final style in PracticeImageRevealStyle.values) {
+      if (style.name == values[2]) _imageRevealStyle = style;
+    }
+    var upgrade = false;
+    if (values[0] != null) {
+      try {
+        final data = jsonDecode(values[0]!) as Map<String, dynamic>;
+        if (data['version'] == 1 || data['version'] == _settingsVersion) {
+          for (final brightness in Brightness.values) {
+            try {
+              _assign(
+                brightness,
+                AppAppearance.fromJson(
+                  data[brightness.name] as Map<String, dynamic>,
+                ),
+              );
+            } on Object catch (error) {
+              debugPrint('Invalid saved appearance: $error');
+            }
+          }
+          _themeMode = _modeFromName(data['mode']) ?? _themeMode;
+          if (data['version'] == 1) {
+            // Replace only the previous untouched factory appearance. Keep
+            // custom colors, fonts and deliberate settings made by the user.
+            for (final brightness in Brightness.values) {
+              final previousDefault = AppThemePresets.byId(
+                'codex',
+              ).forBrightness(brightness)!;
+              if (jsonEncode(appearanceFor(brightness).toJson()) ==
+                  jsonEncode(previousDefault.toJson())) {
+                _assign(
+                  brightness,
+                  AppThemePresets.byId(
+                    defaultPresetId,
+                  ).forBrightness(brightness)!,
+                );
+              }
+            }
+            upgrade = true;
+          }
+        }
+      } on Object catch (error) {
+        debugPrint('Invalid saved appearance: $error');
       }
     }
-
-    final mode = _themeModeFromName(savedThemeMode);
-    if (mode != null) _themeMode = mode;
-
-    final revealStyle = _revealStyleFromName(savedRevealStyle);
-    if (revealStyle != null) _imageRevealStyle = revealStyle;
-
     _isLoading = false;
     notifyListeners();
+    if (upgrade) await _persist();
   }
 
-  Future<void> applyAmbience(String ambienceId) async {
-    final selected = ThemeAmbience.byId(ambienceId);
-    if (selected == null) return;
-
-    _ambienceId = selected.id;
-    _themeColor = selected.seedColor;
-    await _databaseService.setSetting(
-      AppConstants.themeAmbienceKey,
-      _ambienceId,
-    );
-    await _databaseService.setSetting(
-      AppConstants.themeColorKey,
-      colorToString(_themeColor),
-    );
-    notifyListeners();
-  }
-
-  Future<void> setThemeColor(Color color) async {
-    final matchingAmbience = ThemeAmbience.matchingColor(color);
-    _themeColor = color;
-    _ambienceId = matchingAmbience?.id ?? ThemeAmbience.customId;
-    await _databaseService.setSetting(
-      AppConstants.themeAmbienceKey,
-      _ambienceId,
-    );
-    await _databaseService.setSetting(
-      AppConstants.themeColorKey,
-      colorToString(color),
-    );
-    notifyListeners();
-  }
-
-  Future<void> setThemeMode(ThemeMode mode) async {
-    _themeMode = mode;
-    await _databaseService.setSetting(AppConstants.themeModeKey, mode.name);
-    notifyListeners();
-  }
-
-  Future<void> setImageRevealStyle(PracticeImageRevealStyle style) async {
-    _imageRevealStyle = style;
-    await _databaseService.setSetting(
-      AppConstants.imageRevealStyleKey,
-      style.name,
-    );
-    notifyListeners();
-  }
-
-  Future<void> resetThemeDesign() async {
-    final defaultAmbience = ThemeAmbience.all.first;
-    _themeColor = defaultAmbience.seedColor;
-    _ambienceId = defaultAmbience.id;
-    _themeMode = ThemeMode.system;
-    _imageRevealStyle = PracticeImageRevealStyle.balanced;
-
-    await _databaseService.setSetting(
-      AppConstants.themeAmbienceKey,
-      _ambienceId,
-    );
-    await _databaseService.setSetting(
-      AppConstants.themeColorKey,
-      colorToString(_themeColor),
-    );
-    await _databaseService.setSetting(
-      AppConstants.themeModeKey,
-      _themeMode.name,
-    );
-    await _databaseService.setSetting(
-      AppConstants.imageRevealStyleKey,
-      _imageRevealStyle.name,
-    );
-    notifyListeners();
-  }
-
-  static String colorToString(Color color) {
-    final a = (color.a * 255).round().toRadixString(16).padLeft(2, '0');
-    final r = (color.r * 255).round().toRadixString(16).padLeft(2, '0');
-    final g = (color.g * 255).round().toRadixString(16).padLeft(2, '0');
-    final b = (color.b * 255).round().toRadixString(16).padLeft(2, '0');
-    return '#$a$r$g$b'.toUpperCase();
-  }
-
-  static String colorToRgbString(Color color) {
-    final r = (color.r * 255).round().toRadixString(16).padLeft(2, '0');
-    final g = (color.g * 255).round().toRadixString(16).padLeft(2, '0');
-    final b = (color.b * 255).round().toRadixString(16).padLeft(2, '0');
-    return '$r$g$b'.toUpperCase();
-  }
-
-  static Color? parseHex(String hex) {
-    try {
-      final cleaned = hex.trim().replaceFirst('#', '');
-      if (cleaned.length == 6) {
-        return Color(int.parse('FF$cleaned', radix: 16));
-      }
-      if (cleaned.length == 8) {
-        return Color(int.parse(cleaned, radix: 16));
-      }
-    } catch (e) {
-      debugPrint('ThemeController.parseHex error: $e');
+  void _assign(Brightness brightness, AppAppearance value) {
+    if (brightness == Brightness.light) {
+      _light = value;
+    } else {
+      _dark = value;
     }
-    return null;
+  }
+
+  Future<void> updateAppearance(Brightness brightness, AppAppearance value) {
+    _assign(brightness, AppAppearance.fromJson(value.toJson()));
+    return _persist();
+  }
+
+  Future<void> applyPreset(Brightness brightness, String id) {
+    if (!AppThemePresets.all.any((preset) => preset.id == id)) {
+      throw const FormatException('未找到该主题');
+    }
+    final preset = AppThemePresets.byId(id).forBrightness(brightness);
+    if (preset == null) throw const FormatException('该主题不支持此显示模式');
+    final previous = appearanceFor(brightness);
+    return updateAppearance(
+      brightness,
+      preset.copyWith(uiFont: previous.uiFont, fontSize: previous.fontSize),
+    );
+  }
+
+  Future<void> setThemeMode(ThemeMode mode) {
+    _themeMode = mode;
+    return _persist();
+  }
+
+  Future<void> setImageRevealStyle(PracticeImageRevealStyle style) {
+    _imageRevealStyle = style;
+    return _persist();
+  }
+
+  Future<void> resetThemeDesign() {
+    _light = AppThemePresets.byId(defaultPresetId).light!;
+    _dark = AppThemePresets.byId(defaultPresetId).dark!;
+    _themeMode = ThemeMode.system;
+    return _persist();
+  }
+
+  Future<void> _persist() {
+    final snapshot = jsonEncode({
+      'version': _settingsVersion,
+      'mode': _themeMode.name,
+      'light': _light.toJson(),
+      'dark': _dark.toJson(),
+    });
+    final mode = _themeMode.name;
+    final reveal = _imageRevealStyle.name;
+    notifyListeners();
+    // Snapshot and serialize writes to prevent rapid slider edits being
+    // overwritten by an older asynchronous database operation.
+    final write = _writes.then((_) async {
+      await _databaseService.setSetting(
+        AppConstants.appearanceSettingsKey,
+        snapshot,
+      );
+      await _databaseService.setSetting(AppConstants.themeModeKey, mode);
+      await _databaseService.setSetting(
+        AppConstants.imageRevealStyleKey,
+        reveal,
+      );
+    });
+    _writes = write.catchError((Object error, StackTrace stack) {
+      debugPrint('Appearance save failed: $error');
+    });
+    return write;
+  }
+
+  static const sharePrefix = 'codex-theme-v1:';
+  String exportTheme(Brightness brightness) {
+    final v = appearanceFor(brightness);
+    return '$sharePrefix${jsonEncode({
+      'codeThemeId': v.presetId == 'custom' ? 'codex' : v.presetId,
+      'variant': brightness.name,
+      'theme': {
+        'accent': AppAppearance.colorHex(v.accent),
+        'accentSource': 'custom',
+        'surface': AppAppearance.colorHex(v.background),
+        'ink': AppAppearance.colorHex(v.foreground),
+        'contrast': v.contrast,
+        'fonts': {'code': null, 'ui': v.uiFont == 'system' ? null : v.uiFont},
+        'opaqueWindows': true,
+        'semanticColors': {'diffAdded': '#40C977', 'diffRemoved': '#FA423E', 'skill': '#AD7BF9'},
+      },
+    })}';
+  }
+
+  Future<void> importTheme(Brightness brightness, String text) {
+    if (text.length > 65536) {
+      throw const FormatException('主题内容过长');
+    }
+    final input = text.trim();
+    if (!input.startsWith(sharePrefix)) {
+      throw const FormatException('请粘贴以 codex-theme-v1: 开头的主题');
+    }
+    try {
+      var body = input.substring(sharePrefix.length);
+      if (!body.startsWith('{')) body = Uri.decodeComponent(body);
+      final data = jsonDecode(body) as Map<String, dynamic>;
+      if (data['variant'] != brightness.name) {
+        throw const FormatException('主题深浅模式不匹配，请在对应分组导入');
+      }
+      final theme = data['theme'] as Map<String, dynamic>;
+      final contrast = theme['contrast'];
+      if (contrast is! int || contrast < 0 || contrast > 100) {
+        throw const FormatException('对比度应为 0–100 的整数');
+      }
+      Color color(String key) =>
+          AppAppearance.parseColor(theme[key]) ??
+          (throw const FormatException('主题颜色格式无效'));
+      final id = data['codeThemeId'];
+      if (id is! String) throw const FormatException('缺少主题名称');
+      final known = AppThemePresets.all.where((p) => p.id == id);
+      final font = (theme['fonts'] as Map<String, dynamic>?)?['ui'];
+      final previous = appearanceFor(brightness);
+      final value = AppAppearance(
+        presetId: known.isEmpty || known.first.forBrightness(brightness) == null
+            ? 'custom'
+            : id,
+        accent: color('accent'),
+        background: color('surface'),
+        foreground: color('ink'),
+        contrast: contrast,
+        uiFont: ['sans-serif', 'serif', 'monospace'].contains(font)
+            ? font as String
+            : 'system',
+        fontSize: previous.fontSize,
+      );
+      return updateAppearance(brightness, value);
+    } on FormatException {
+      rethrow;
+    } on Object {
+      throw const FormatException('主题内容无效，请复制完整的主题代码');
+    }
   }
 }
 
-ThemeMode? _themeModeFromName(String? name) {
-  if (name == null) return null;
+ThemeMode? _modeFromName(Object? value) {
   for (final mode in ThemeMode.values) {
-    if (mode.name == name) return mode;
+    if (mode.name == value) return mode;
   }
   return null;
-}
-
-PracticeImageRevealStyle? _revealStyleFromName(String? name) {
-  if (name == null) return null;
-  for (final style in PracticeImageRevealStyle.values) {
-    if (style.name == name) return style;
-  }
-  return null;
-}
-
-bool _sameColor(Color a, Color b) {
-  return (a.a - b.a).abs() < 0.001 &&
-      (a.r - b.r).abs() < 0.001 &&
-      (a.g - b.g).abs() < 0.001 &&
-      (a.b - b.b).abs() < 0.001;
 }

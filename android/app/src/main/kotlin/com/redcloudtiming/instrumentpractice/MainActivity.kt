@@ -1,4 +1,4 @@
-package com.example.flute_practice
+package com.redcloudtiming.instrumentpractice
 
 import android.Manifest
 import android.app.Activity
@@ -14,6 +14,8 @@ import android.media.MediaRecorder
 import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -22,10 +24,12 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMethodCodec
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -49,10 +53,46 @@ class MainActivity : FlutterActivity() {
     private var pitchTraceEventSink: EventChannel.EventSink? = null
     private var pitchTracker: PitchTracker? = null
     private var mediaPlayer: MediaPlayer? = null
+    private val playbackHandler = Handler(Looper.getMainLooper())
+    private var excerptCheck: Runnable? = null
     private var pitchTraceChannel: MethodChannel? = null
+    private var referencePiano: ReferencePianoPlayer? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        AiCredentials(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
+
+        referencePiano = ReferencePianoPlayer(this).also { player ->
+            MethodChannel(
+                flutterEngine.dartExecutor.binaryMessenger,
+                "flute_practice/reference_piano"
+            ).setMethodCallHandler(player)
+        }
+
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        MethodChannel(
+            messenger,
+            "flute_practice/recording_report",
+            StandardMethodCodec.INSTANCE,
+            messenger.makeBackgroundTaskQueue()
+        ).setMethodCallHandler { call, result ->
+            if (call.method != "analyze") {
+                result.notImplemented()
+            } else {
+                try {
+                    val path = requireNotNull(call.argument<String>("path"))
+                    val tracker = PitchTracker({}, File(filesDir, "recordings"))
+                    tracker.setFrequencyRange(
+                        call.argument<Double>("minHz") ?: 80.0,
+                        call.argument<Double>("maxHz") ?: 4200.0,
+                        forReport = true
+                    )
+                    result.success(tracker.analyzeWav(File(path)))
+                } catch (_: Exception) {
+                    result.error("REPORT_AUDIO", "无法分析这份录音。", null)
+                }
+            }
+        }
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -153,6 +193,14 @@ class MainActivity : FlutterActivity() {
                     } else {
                         playRecording(path, result)
                     }
+                }
+                "playReportExcerpt" -> {
+                    playReportExcerpt(
+                        call.argument<String>("path").orEmpty(),
+                        call.argument<Int>("startMs") ?: 0,
+                        call.argument<Int>("endMs") ?: 0,
+                        result
+                    )
                 }
                 "stopPlayback" -> {
                     stopPlayback()
@@ -751,11 +799,81 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun stopPlaybackInternal() {
+        excerptCheck?.let(playbackHandler::removeCallbacks)
+        excerptCheck = null
         mediaPlayer?.release()
         mediaPlayer = null
     }
 
+    private fun playReportExcerpt(path: String, startMs: Int, endMs: Int, result: MethodChannel.Result) {
+        stopPlaybackInternal()
+        val player = MediaPlayer()
+        mediaPlayer = player
+        fun finish() {
+            if (mediaPlayer !== player) return
+            stopPlaybackInternal()
+            pitchTraceChannel?.invokeMethod("onPlaybackComplete", null)
+        }
+        try {
+            player.setDataSource(path)
+            player.setOnErrorListener { _, _, _ -> finish(); true }
+            player.setOnCompletionListener { finish() }
+            player.prepare()
+            val start = startMs.coerceAtLeast(0)
+            val end = endMs.coerceAtMost(player.duration)
+            require(start < end)
+            val check = object : Runnable {
+                override fun run() {
+                    if (mediaPlayer !== player) return
+                    if (player.currentPosition >= end) finish()
+                    else playbackHandler.postDelayed(this, 25)
+                }
+            }
+            excerptCheck = check
+            fun beginExcerpt() {
+                if (mediaPlayer === player) {
+                    try {
+                        player.start()
+                        playbackHandler.post(check)
+                    } catch (_: IllegalStateException) {
+                        finish()
+                    }
+                }
+            }
+            if (start == 0) {
+                beginExcerpt()
+            } else {
+                player.setOnSeekCompleteListener { beginExcerpt() }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    player.seekTo(start.toLong(), MediaPlayer.SEEK_CLOSEST)
+                } else {
+                    player.seekTo(start)
+                }
+            }
+            result.success(null)
+        } catch (_: Exception) {
+            stopPlaybackInternal()
+            result.error("REPORT_PLAYBACK", "无法回听这个片段。", null)
+        }
+    }
+
+    override fun onPause() {
+        referencePiano?.setForeground(false)
+        if (excerptCheck != null) {
+            stopPlaybackInternal()
+            pitchTraceChannel?.invokeMethod("onPlaybackComplete", null)
+        }
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        referencePiano?.setForeground(true)
+    }
+
     override fun onDestroy() {
+        referencePiano?.release()
+        referencePiano = null
         stopPlaybackInternal()
         stopPitchTrace()
         toneGenerator?.release()
@@ -784,14 +902,16 @@ class MainActivity : FlutterActivity() {
         private var recorder: AudioRecord? = null
         private val pcmShorts = mutableListOf<Short>()
 
-        fun setFrequencyRange(minFrequency: Double, maxFrequency: Double) {
-            val low = minFrequency.coerceIn(80.0, 2600.0)
-            val high = maxFrequency.coerceIn(80.0, 2600.0)
+        fun setFrequencyRange(minFrequency: Double, maxFrequency: Double, forReport: Boolean = false) {
+            val lowerBound = if (forReport) 65.0 else 80.0
+            val upperBound = if (forReport) 4200.0 else 2600.0
+            val low = minFrequency.coerceIn(lowerBound, upperBound)
+            val high = maxFrequency.coerceIn(lowerBound, upperBound)
             val cleanLow = min(low, high)
             val cleanHigh = max(low, high)
             if (cleanHigh - cleanLow < 50.0) {
                 this.minFrequency = cleanLow
-                this.maxFrequency = (cleanLow + 50.0).coerceAtMost(2600.0)
+                this.maxFrequency = (cleanLow + 50.0).coerceAtMost(upperBound)
                 return
             }
             this.minFrequency = cleanLow
@@ -963,7 +1083,7 @@ class MainActivity : FlutterActivity() {
             val timestamp = System.currentTimeMillis()
             recordingsDir.mkdirs()
             val dateStr = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.getDefault()).format(Date(timestamp))
-            val file = File(recordingsDir, "${dateStr}.wav")
+            val file = File(recordingsDir, "${dateStr}_${UUID.randomUUID()}.wav")
             val totalDataLen = bytes.size + 36
             val byteRate = sampleRate * 1 * 16 / 8
 
@@ -1013,7 +1133,22 @@ class MainActivity : FlutterActivity() {
             )
         }
 
+        fun analyzeWav(file: File): Map<String, Any> {
+            require(file.canonicalFile.parentFile == recordingsDir.canonicalFile)
+            return RecordingReportWav.analyze(file) { samples, length, rate, output, offset ->
+                measurePitch(samples, length, rate, output, offset)
+            }
+        }
+
         private fun analyze(buffer: ShortArray, read: Int): Map<String, Any> {
+            val output = DoubleArray(3)
+            measurePitch(buffer, read, sampleRate, output, 0)
+            return reading(output[0], output[1], output[2])
+        }
+
+        private fun measurePitch(
+            buffer: ShortArray, read: Int, rate: Int, output: DoubleArray, offset: Int
+        ) {
             var sum = 0.0
             for (i in 0 until read) {
                 sum += buffer[i].toDouble()
@@ -1029,23 +1164,15 @@ class MainActivity : FlutterActivity() {
             }
 
             val amplitude = sqrt(energy / read)
-            if (amplitude < 0.006) {
-                return reading(0.0, amplitude, 0.0)
-            }
+            output[offset + 1] = amplitude
+            if (amplitude < 0.006) return
 
-            val minLag = max(2, (sampleRate / maxFrequency).toInt())
-            val maxLag = min(read - 2, (sampleRate / minFrequency).toInt())
-            if (maxLag <= minLag + 2) {
-                return reading(0.0, amplitude, 0.0)
-            }
-
-            val detected = detectFundamentalLag(samples, read, minLag, maxLag)
-            if (detected == null) {
-                return reading(0.0, amplitude, 0.0)
-            }
-
-            val frequency = sampleRate / detected.lag
-            return reading(frequency, amplitude, detected.clarity)
+            val minLag = max(2, (rate / maxFrequency).toInt())
+            val maxLag = min(read - 2, (rate / minFrequency).toInt())
+            if (maxLag <= minLag + 2) return
+            val detected = detectFundamentalLag(samples, read, minLag, maxLag) ?: return
+            output[offset] = rate / detected.lag
+            output[offset + 2] = detected.clarity
         }
 
         private data class PitchLagResult(

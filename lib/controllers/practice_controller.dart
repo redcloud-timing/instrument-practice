@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import '../models/library_item.dart';
+import '../models/practice_ai.dart';
 import '../models/practice_log.dart';
 import '../services/database_service.dart';
 import '../utils/app_constants.dart';
@@ -46,6 +47,10 @@ class PracticeController extends ChangeNotifier {
 
   DateTime? activeTimerStart;
   int elapsedSeconds = 0;
+  PracticeProject? activeProject;
+  var _projectSeconds = <String, int>{};
+  var _projectStartSeconds = 0;
+  bool isTimerChanging = false;
 
   Timer? _ticker;
 
@@ -113,9 +118,7 @@ class PracticeController extends ChangeNotifier {
     final timerIso = await _databaseService.getSetting(
       AppConstants.timerStartKey,
     );
-    final parsedTimerStart = timerIso == null
-        ? null
-        : DateTime.tryParse(timerIso);
+    final parsedTimerStart = _restoreTimer(timerIso);
 
     if (parsedTimerStart != null) {
       activeTimerStart = parsedTimerStart;
@@ -245,44 +248,117 @@ class PracticeController extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> startTimer() async {
-    if (activeTimerStart != null) return;
+  DateTime? _restoreTimer(String? value) {
+    if (value == null) return null;
+    final legacy = DateTime.tryParse(value);
+    if (legacy != null) return legacy;
+    try {
+      final json = jsonDecode(value) as Map<String, dynamic>;
+      final start = DateTime.parse(json['startedAt'] as String);
+      final project = PracticeProject.fromJson(
+        json['project'] as Map<String, dynamic>,
+      );
+      final seconds = Map<String, int>.from(json['projectSeconds'] as Map);
+      _projectStartSeconds = json['projectStartSeconds'] as int;
+      _projectSeconds = seconds;
+      activeProject = project;
+      return start;
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
 
-    activeTimerStart = DateTime.now();
-    elapsedSeconds = 0;
-
-    await _databaseService.setSetting(
-      AppConstants.timerStartKey,
-      activeTimerStart!.toIso8601String(),
-    );
-
-    _startTicker();
+  Future<void> startTimer({PracticeProject? project}) async {
+    if (isTimerChanging ||
+        (isTimerRunning &&
+            (project == null || activeProject?.id == project.id))) {
+      return;
+    }
+    isTimerChanging = true;
     notifyListeners();
+    try {
+      final now = DateTime.now();
+      final start = activeTimerStart ?? now;
+      final boundary = now.difference(start).inSeconds.clamp(0, 1 << 31);
+      final accumulated = _projectTotalsAt(boundary);
+      final value = project == null
+          ? start.toIso8601String()
+          : jsonEncode({
+              'startedAt': start.toIso8601String(),
+              'project': project.toJson(),
+              'projectSeconds': accumulated,
+              'projectStartSeconds': boundary,
+            });
+      await _databaseService.setSetting(AppConstants.timerStartKey, value);
+      activeTimerStart = start;
+      activeProject = project;
+      _projectSeconds = accumulated;
+      _projectStartSeconds = boundary;
+      _startTicker();
+    } finally {
+      isTimerChanging = false;
+      notifyListeners();
+    }
   }
 
   Future<int> stopTimerAndSave() async {
     final start = activeTimerStart;
-    if (start == null) return 0;
+    if (start == null || isTimerChanging) return 0;
 
     final seconds = DateTime.now().difference(start).inSeconds;
     final savedSeconds = seconds < 1 ? 1 : seconds;
     final practiceDate = AppDateUtils.dateKey(start);
 
-    activeTimerStart = null;
-    elapsedSeconds = 0;
-    _ticker?.cancel();
-
-    await _databaseService.deleteSetting(AppConstants.timerStartKey);
-    await _databaseService.addDurationToDate(
-      practiceDate: practiceDate,
-      addedSeconds: savedSeconds,
-    );
-
-    logs = await _databaseService.getAllLogs();
+    isTimerChanging = true;
     notifyListeners();
-
-    return savedSeconds;
+    try {
+      await _databaseService.finishPracticeTimer(
+        date: practiceDate,
+        seconds: savedSeconds,
+        projectSeconds: _projectTotalsAt(savedSeconds),
+      );
+      activeTimerStart = null;
+      activeProject = null;
+      _projectStartSeconds = 0;
+      _projectSeconds.clear();
+      elapsedSeconds = 0;
+      _ticker?.cancel();
+      logs = await _databaseService.getAllLogs();
+      return savedSeconds;
+    } finally {
+      isTimerChanging = false;
+      notifyListeners();
+    }
   }
+
+  Map<String, int> _projectTotalsAt(int elapsed) {
+    final totals = Map<String, int>.of(_projectSeconds);
+    final project = activeProject;
+    if (project != null) {
+      totals[project.id] = currentProjectSeconds(project.id, elapsed: elapsed);
+    }
+    return totals;
+  }
+
+  int currentProjectSeconds(String id, {int? elapsed}) =>
+      (_projectSeconds[id] ?? 0) +
+      (activeProject?.id == id
+          ? ((elapsed ?? elapsedSeconds) - _projectStartSeconds).clamp(
+              0,
+              1 << 31,
+            )
+          : 0);
+
+  Future<int> savedProjectSeconds(String id) async =>
+      int.tryParse(
+        await _databaseService.getSetting(
+              DatabaseService.projectDurationKey(id),
+            ) ??
+            '',
+      ) ??
+      0;
 
   void _startTicker() {
     _ticker?.cancel();

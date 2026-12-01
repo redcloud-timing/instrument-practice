@@ -4,11 +4,15 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../controllers/pitch_trace_controller.dart';
+import '../controllers/reference_piano_controller.dart';
 import '../models/pitch_reading.dart';
 import '../models/pitch_trace_recording.dart';
 import '../routes/app_routes.dart';
 import 'pitch_trace/pitch_canvas.dart';
 import 'pitch_trace/recordings_sheet.dart';
+import 'pitch_trace/recording_report_screen.dart';
+import 'pitch_trace/pitch_viewport.dart';
+import 'pitch_trace/side_piano.dart';
 
 class PitchCanvasColors {
   const PitchCanvasColors({
@@ -125,16 +129,17 @@ class PitchCanvasColors {
 
 const _globalMinMidi = 36.0;
 const _globalMaxMidi = 108.0;
-const _noteMargin = 48.0;
 
 class PitchTraceScreen extends StatefulWidget {
-  const PitchTraceScreen({super.key});
+  const PitchTraceScreen({super.key, this.isActive = true});
+  final bool isActive;
   @override
   State<PitchTraceScreen> createState() => _PitchTraceScreenState();
 }
 
 class _PitchTraceScreenState extends State<PitchTraceScreen> {
   double _scrollOffsetMs = 0;
+  int? _liveBrowseCursorMs;
   double _verticalOffsetSemitones = 0;
   bool _autoFollow = true;
   int? _recordingStartMs;
@@ -153,9 +158,20 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
     });
   }
 
+  void _followLatest() {
+    _scrollOffsetMs = 0;
+    _liveBrowseCursorMs = null;
+    _autoFollow = true;
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = context.watch<PitchTraceController>();
+    final piano = context.watch<ReferencePianoController>();
+    final routeIsCurrent = ModalRoute.isCurrentOf(context) ?? true;
+    final noteMargin = piano.visible
+        ? PitchViewport.pianoWidth
+        : PitchViewport.noteMargin;
     final reading = controller.reading;
     final colorScheme = Theme.of(context).colorScheme;
     final canvasColors = PitchCanvasColors.fromColorScheme(colorScheme);
@@ -174,6 +190,7 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
     }
 
     if (controller.isRunning) {
+      if (_recordingStartMs == null) _followLatest();
       _recordingStartMs ??= DateTime.now().millisecondsSinceEpoch;
     } else if (!hasLoadedRecording) {
       _recordingStartMs = null;
@@ -182,7 +199,7 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
     if (!controller.isPaused &&
         !controller.isRecordingPaused &&
         (_autoFollow || controller.isPlaying)) {
-      _scrollOffsetMs = 0;
+      _followLatest();
     }
 
     int? playbackCursorTs;
@@ -192,6 +209,18 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
     }
 
     final baseCursorMs = playbackCursorTs ?? latestTs;
+    final recordingLive = controller.isRunning && !controller.isRecordingPaused;
+    if (recordingLive &&
+        baseCursorMs != null &&
+        _liveBrowseCursorMs != null &&
+        history.isNotEmpty) {
+      final oldest =
+          (history.first.timestampMillis + controller.visibleDurationMs)
+              .round()
+              .clamp(history.first.timestampMillis, baseCursorMs);
+      _liveBrowseCursorMs = _liveBrowseCursorMs!.clamp(oldest, baseCursorMs);
+      _scrollOffsetMs = (baseCursorMs - _liveBrowseCursorMs!).toDouble();
+    }
     final cursorTs = baseCursorMs != null
         ? baseCursorMs - _scrollOffsetMs.toInt()
         : null;
@@ -227,6 +256,18 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
                 final effectiveCenterMidi = controller.centerMidi.toDouble();
                 final effectiveMinMidi = effectiveCenterMidi - midiSpan / 2;
                 final effectiveMaxMidi = effectiveCenterMidi + midiSpan / 2;
+                final minBrowseMidi = math.min(
+                  effectiveMinMidi,
+                  piano.visible ? 21.0 : _globalMinMidi,
+                );
+                final maxBrowseMidi = math.max(
+                  effectiveMaxMidi,
+                  piano.visible ? 109.0 : _globalMaxMidi,
+                );
+                final viewport = PitchViewport(
+                  minMidi: effectiveMinMidi + _verticalOffsetSemitones,
+                  maxMidi: effectiveMaxMidi + _verticalOffsetSemitones,
+                );
                 final semitonesPerPixel = midiSpan / canvasH;
                 final historyNotEmpty = history.isNotEmpty;
 
@@ -240,15 +281,16 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
                           _isPinching = false;
                         }
                       },
+                      behavior: HitTestBehavior.opaque,
                       onScaleUpdate: (details) {
-                        if (!historyNotEmpty ||
-                            (controller.isPlaying && !controller.isPaused) ||
-                            (controller.isRunning &&
-                                !controller.isRecordingPaused)) {
+                        if ((!historyNotEmpty &&
+                                !piano.visible &&
+                                !controller.isRunning) ||
+                            (controller.isPlaying && !controller.isPaused)) {
                           return;
                         }
                         setState(() {
-                          _autoFollow = false;
+                          if (historyNotEmpty) _autoFollow = false;
                           if (details.pointerCount >= 2) {
                             if (!_isPinching) {
                               _beginPinchZoom(controller);
@@ -269,12 +311,29 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
                             final newSpan = (_pinchStartMidiSpan / vScale)
                                 .clamp(12.0, 48.0);
                             controller.setMidiSpan(newSpan);
+                            // Changing the span at A0/C8 must not expose blank octaves.
+                            final halfSpan = controller.midiSpan / 2;
+                            _verticalOffsetSemitones = _verticalOffsetSemitones
+                                .clamp(
+                                  math.min(
+                                    0.0,
+                                    minBrowseMidi -
+                                        controller.centerMidi +
+                                        halfSpan,
+                                  ),
+                                  math.max(
+                                    0.0,
+                                    maxBrowseMidi -
+                                        controller.centerMidi -
+                                        halfSpan,
+                                  ),
+                                );
                           } else {
                             _isPinching = false;
                             // Single finger pan
                             final effectivePixelsPerMs =
-                                (canvasW - _noteMargin) / visibleDurationMs;
-                            _scrollOffsetMs -=
+                                (canvasW - noteMargin) / visibleDurationMs;
+                            _scrollOffsetMs +=
                                 details.focalPointDelta.dx /
                                 effectivePixelsPerMs;
                             final isFrozen =
@@ -289,23 +348,24 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
                                 visibleDurationMs,
                               ),
                             );
+                            if (recordingLive && baseCursorMs != null) {
+                              _liveBrowseCursorMs =
+                                  baseCursorMs - _scrollOffsetMs.round();
+                            }
                             _verticalOffsetSemitones +=
                                 details.focalPointDelta.dy * semitonesPerPixel;
                             _verticalOffsetSemitones = _verticalOffsetSemitones
                                 .clamp(
-                                  _globalMinMidi - effectiveMinMidi,
-                                  _globalMaxMidi - effectiveMaxMidi,
+                                  minBrowseMidi - effectiveMinMidi,
+                                  maxBrowseMidi - effectiveMaxMidi,
                                 );
                           }
                         });
                       },
                       onScaleEnd: (details) {
                         _isPinching = false;
-                        if (_scrollOffsetMs < 1) {
-                          setState(() {
-                            _scrollOffsetMs = 0;
-                            _autoFollow = true;
-                          });
+                        if (_scrollOffsetMs.abs() < 1) {
+                          setState(_followLatest);
                         }
                       },
                       child: CustomPaint(
@@ -330,6 +390,8 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
                           highlightedMidi: highlightedMidi,
                           greenThresholdCents: controller.greenThresholdCents,
                           yellowThresholdCents: controller.yellowThresholdCents,
+                          noteMargin: noteMargin,
+                          showNoteLabels: !piano.visible,
                         ),
                         size: Size.infinite,
                       ),
@@ -343,12 +405,7 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
                         child: _FloatingButton(
                           icon: Icons.skip_next,
                           label: '最新',
-                          onTap: () {
-                            setState(() {
-                              _scrollOffsetMs = 0;
-                              _autoFollow = true;
-                            });
-                          },
+                          onTap: () => setState(_followLatest),
                         ),
                       ),
                     if (_verticalOffsetSemitones.abs() > 0.5)
@@ -386,10 +443,31 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
                           cursorTimestamp: cursorTs!,
                           visibleDurationMs: visibleDurationMs.toInt(),
                           colors: canvasColors,
+                          noteMargin: noteMargin,
+                        ),
+                      ),
+                    if (piano.visible)
+                      Positioned(
+                        left: 0,
+                        top: 0,
+                        bottom: 0,
+                        width: PitchViewport.pianoWidth,
+                        child: SidePiano(
+                          key: const ValueKey('side-piano'),
+                          viewport: viewport,
+                          highlightedMidi: highlightedMidi,
+                          isLoading: piano.isLoading,
+                          enabled:
+                              piano.isReady &&
+                              widget.isActive &&
+                              routeIsCurrent,
+                          onNoteOn: (midi) =>
+                              piano.noteOn(midi, controller.referenceA4Hz),
+                          onNoteOff: piano.noteOff,
                         ),
                       ),
                     Positioned(
-                      left: 0,
+                      left: piano.visible ? noteMargin : 0,
                       right: 0,
                       top: 0,
                       child: _PitchRulerOverlay(
@@ -411,6 +489,7 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
             historyNotEmpty: history.isNotEmpty,
             recordingStartMs: recordingStartForAxis,
             colors: canvasColors,
+            noteMargin: noteMargin,
           ),
           if (controller.errorMessage != null)
             Padding(
@@ -420,10 +499,37 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
                 style: TextStyle(color: colorScheme.error, fontSize: 12),
               ),
             ),
+          if (piano.visible && piano.errorMessage != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+              child: Text(
+                piano.errorMessage!,
+                style: TextStyle(color: colorScheme.error, fontSize: 12),
+              ),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
             child: Row(
               children: [
+                _PianoToggleButton(
+                  visible: piano.visible,
+                  onTap: () {
+                    if (piano.visible) {
+                      // Return to the old viewport bounds when closing the piano.
+                      setState(() {
+                        final minMidi = controller.centerMidi - midiSpan / 2;
+                        final maxMidi = controller.centerMidi + midiSpan / 2;
+                        _verticalOffsetSemitones = _verticalOffsetSemitones
+                            .clamp(
+                              math.min(0.0, _globalMinMidi - minMidi),
+                              math.max(0.0, _globalMaxMidi - maxMidi),
+                            );
+                      });
+                    }
+                    piano.toggle();
+                  },
+                ),
+                const SizedBox(width: 8),
                 Expanded(
                   child: _buildRecordingArea(
                     controller,
@@ -440,10 +546,7 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
                       final ctrl = context.read<PitchTraceController>();
                       if (controller.isRecordingPaused) {
                         ctrl.resumeRecording();
-                        setState(() {
-                          _scrollOffsetMs = 0;
-                          _autoFollow = true;
-                        });
+                        setState(_followLatest);
                       } else {
                         ctrl.pauseRecording();
                       }
@@ -499,13 +602,24 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
         latestPath: controller.latestRecordingPath ?? '',
         onPlay: () => controller.playRecording(controller.latestRecordingPath!),
         onStop: () => controller.stopPlayback(),
+        onReport: controller.reports == null
+            ? null
+            : () => Navigator.pushNamed(
+                context,
+                AppRoutes.recordingReport,
+                arguments: RecordingReportSource.audio(
+                  controller.latestRecordingPath!,
+                ),
+              ),
         onViewAll: recordings.isNotEmpty
             ? () => _showRecordingsList(context)
             : null,
       );
     }
 
-    if (!controller.isRunning && recordings.isNotEmpty && !hasLatestRecording) {
+    if (!controller.isRunning &&
+        (recordings.isNotEmpty || controller.reports != null) &&
+        !hasLatestRecording) {
       return OutlinedButton.icon(
         onPressed: () => _showRecordingsList(context),
         icon: const Icon(Icons.library_music_outlined, size: 16),
@@ -566,7 +680,7 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
     int? cursorTs,
   ) {
     final liveReading = controller.reading;
-    if (controller.isRunning && !controller.isRecordingPaused) {
+    if (controller.isRunning && !controller.isRecordingPaused && _autoFollow) {
       return (liveReading?.hasPitch ?? false) ? liveReading : null;
     }
 
@@ -594,6 +708,49 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
   }
 }
 
+class _PianoToggleButton extends StatelessWidget {
+  const _PianoToggleButton({required this.visible, required this.onTap});
+  final bool visible;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: visible ? '收起钢琴' : '显示钢琴',
+      child: Semantics(
+        button: true,
+        toggled: visible,
+        label: '侧边钢琴开关',
+        onLongPressHint: '查看音源许可',
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: Material(
+            color: visible ? cs.primaryContainer : cs.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(8),
+              side: BorderSide(color: visible ? cs.primary : cs.outlineVariant),
+            ),
+            child: InkWell(
+              key: const ValueKey('piano-toggle'),
+              borderRadius: BorderRadius.circular(8),
+              onTap: onTap,
+              onLongPress: () =>
+                  showLicensePage(context: context, applicationName: '练琴乐时'),
+              child: Icon(
+                Icons.piano_outlined,
+                size: 22,
+                color: visible ? cs.onPrimaryContainer : cs.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _FloatingButton extends StatelessWidget {
   const _FloatingButton({
     required this.icon,
@@ -606,36 +763,14 @@ class _FloatingButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
+    return FilledButton.icon(
+      onPressed: onTap,
+      icon: Icon(icon, size: 18),
+      label: Text(label),
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(44, 36),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.primary,
-          borderRadius: BorderRadius.circular(16),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.2),
-              blurRadius: 4,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 18, color: Colors.white),
-            const SizedBox(width: 4),
-            Text(
-              label,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-        ),
+        textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
       ),
     );
   }
@@ -952,7 +1087,10 @@ class _MicButtonState extends State<_MicButton>
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final btnColor = widget.isRunning ? colorScheme.error : colorScheme.primary;
+    final btnColor = widget.isRunning
+        ? colorScheme.error
+        : colorScheme.onSurface;
+    final btnInk = widget.isRunning ? colorScheme.onError : colorScheme.surface;
     final ringColor = widget.isRunning
         ? colorScheme.error
         : colorScheme.primary;
@@ -995,23 +1133,23 @@ class _MicButtonState extends State<_MicButton>
                   child: Material(
                     color: btnColor,
                     shape: const CircleBorder(),
-                    elevation: 2,
+                    elevation: 0,
                     child: InkWell(
                       onTap: widget.isBusy ? null : widget.onTap,
                       customBorder: const CircleBorder(),
                       child: Center(
                         child: widget.isBusy
-                            ? const SizedBox(
+                            ? SizedBox(
                                 width: 22,
                                 height: 22,
                                 child: CircularProgressIndicator(
                                   strokeWidth: 2.5,
-                                  color: Colors.white,
+                                  color: btnInk,
                                 ),
                               )
                             : Icon(
                                 widget.isRunning ? Icons.stop : Icons.mic,
-                                color: Colors.white,
+                                color: btnInk,
                                 size: 26,
                               ),
                       ),
@@ -1039,16 +1177,20 @@ class _PauseRecordButton extends StatelessWidget {
       width: 44,
       height: 44,
       child: Material(
-        color: isPaused ? Theme.of(context).colorScheme.primary : Colors.amber,
+        color: isPaused
+            ? Theme.of(context).colorScheme.onSurface
+            : Theme.of(context).colorScheme.surfaceContainerHighest,
         shape: const CircleBorder(),
-        elevation: 2,
+        elevation: 0,
         child: InkWell(
           onTap: onTap,
           customBorder: const CircleBorder(),
           child: Center(
             child: Icon(
               isPaused ? Icons.play_arrow : Icons.pause,
-              color: Colors.white,
+              color: isPaused
+                  ? Theme.of(context).colorScheme.surface
+                  : Theme.of(context).colorScheme.onSurface,
               size: 24,
             ),
           ),

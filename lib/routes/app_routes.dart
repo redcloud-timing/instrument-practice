@@ -8,9 +8,16 @@ class AppRoutes {
   static const dayDetail = '/calendar/day';
   static const documentViewer = '/library/viewer';
   static const pitchTraceSettings = '/pitch-trace/settings';
+  static const recordingReports = '/pitch-trace/reports';
+  static const recordingReport = '/pitch-trace/report';
+  static const reportNote = '/pitch-trace/report/note';
   static const themeSettings = '/settings/theme';
   static const textEdit = '/edit/text';
   static const dailyReadEdit = '/daily-read/edit';
+  static const aiAssistant = '/ai/assistant';
+  static const aiSettings = '/ai/settings';
+  static const practicePlan = '/practice/plan';
+  static const practiceProject = '/practice/project';
 }
 
 class TextEditRouteArguments {

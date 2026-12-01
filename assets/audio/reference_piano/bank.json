@@ -1,0 +1,159 @@
+{
+  "version": 1,
+  "id": "salamander-compact-v1",
+  "name": "Salamander Grand Piano — compact reference bank",
+  "licenseAsset": "assets/audio/reference_piano/LICENSE.txt",
+  "attribution": "Salamander Grand Piano by Alexander Holm. CC BY 3.0.\nhttps://creativecommons.org/licenses/by/3.0/\nOriginal: https://archive.org/details/SalamanderGrandPianoV3\nSample redistribution: https://github.com/Tonejs/audio/tree/efd8296360f9526e379bfbe5c1698ff54d6a1d34/salamander\nModified for 练琴乐时: selected samples, mono 32 kHz, 2.8-second tails, fade-out, Vorbis recompression, measured tuning metadata. Adjacent notes use nearest-sample playback-rate adjustment.\n精简版：选取部分采样，转单声道、缩短尾音、淡出并重新编码，播放时校准音高。",
+  "samples": [
+    {
+      "midi": 21,
+      "frequencyHz": 27.337326,
+      "asset": "assets/audio/reference_piano/samples/A0.ogg"
+    },
+    {
+      "midi": 24,
+      "frequencyHz": 32.456767,
+      "asset": "assets/audio/reference_piano/samples/C1.ogg"
+    },
+    {
+      "midi": 27,
+      "frequencyHz": 38.969364,
+      "asset": "assets/audio/reference_piano/samples/Ds1.ogg"
+    },
+    {
+      "midi": 30,
+      "frequencyHz": 46.159198,
+      "asset": "assets/audio/reference_piano/samples/Fs1.ogg"
+    },
+    {
+      "midi": 33,
+      "frequencyHz": 55.05448,
+      "asset": "assets/audio/reference_piano/samples/A1.ogg"
+    },
+    {
+      "midi": 36,
+      "frequencyHz": 65.573855,
+      "asset": "assets/audio/reference_piano/samples/C2.ogg"
+    },
+    {
+      "midi": 39,
+      "frequencyHz": 77.937043,
+      "asset": "assets/audio/reference_piano/samples/Ds2.ogg"
+    },
+    {
+      "midi": 42,
+      "frequencyHz": 92.520262,
+      "asset": "assets/audio/reference_piano/samples/Fs2.ogg"
+    },
+    {
+      "midi": 45,
+      "frequencyHz": 110.125139,
+      "asset": "assets/audio/reference_piano/samples/A2.ogg"
+    },
+    {
+      "midi": 48,
+      "frequencyHz": 130.648758,
+      "asset": "assets/audio/reference_piano/samples/C3.ogg"
+    },
+    {
+      "midi": 51,
+      "frequencyHz": 155.582908,
+      "asset": "assets/audio/reference_piano/samples/Ds3.ogg"
+    },
+    {
+      "midi": 54,
+      "frequencyHz": 185.021943,
+      "asset": "assets/audio/reference_piano/samples/Fs3.ogg"
+    },
+    {
+      "midi": 57,
+      "frequencyHz": 220.099281,
+      "asset": "assets/audio/reference_piano/samples/A3.ogg"
+    },
+    {
+      "midi": 60,
+      "frequencyHz": 261.465966,
+      "asset": "assets/audio/reference_piano/samples/C4.ogg"
+    },
+    {
+      "midi": 63,
+      "frequencyHz": 311.412243,
+      "asset": "assets/audio/reference_piano/samples/Ds4.ogg"
+    },
+    {
+      "midi": 66,
+      "frequencyHz": 369.322684,
+      "asset": "assets/audio/reference_piano/samples/Fs4.ogg"
+    },
+    {
+      "midi": 69,
+      "frequencyHz": 440.083474,
+      "asset": "assets/audio/reference_piano/samples/A4.ogg"
+    },
+    {
+      "midi": 72,
+      "frequencyHz": 524.918207,
+      "asset": "assets/audio/reference_piano/samples/C5.ogg"
+    },
+    {
+      "midi": 75,
+      "frequencyHz": 623.367422,
+      "asset": "assets/audio/reference_piano/samples/Ds5.ogg"
+    },
+    {
+      "midi": 78,
+      "frequencyHz": 742.217957,
+      "asset": "assets/audio/reference_piano/samples/Fs5.ogg"
+    },
+    {
+      "midi": 81,
+      "frequencyHz": 883.767312,
+      "asset": "assets/audio/reference_piano/samples/A5.ogg"
+    },
+    {
+      "midi": 84,
+      "frequencyHz": 1051.447247,
+      "asset": "assets/audio/reference_piano/samples/C6.ogg"
+    },
+    {
+      "midi": 87,
+      "frequencyHz": 1249.424702,
+      "asset": "assets/audio/reference_piano/samples/Ds6.ogg"
+    },
+    {
+      "midi": 90,
+      "frequencyHz": 1491.618046,
+      "asset": "assets/audio/reference_piano/samples/Fs6.ogg"
+    },
+    {
+      "midi": 93,
+      "frequencyHz": 1774.471295,
+      "asset": "assets/audio/reference_piano/samples/A6.ogg"
+    },
+    {
+      "midi": 96,
+      "frequencyHz": 2121.761624,
+      "asset": "assets/audio/reference_piano/samples/C7.ogg"
+    },
+    {
+      "midi": 99,
+      "frequencyHz": 2515.81701,
+      "asset": "assets/audio/reference_piano/samples/Ds7.ogg"
+    },
+    {
+      "midi": 102,
+      "frequencyHz": 3001.120887,
+      "asset": "assets/audio/reference_piano/samples/Fs7.ogg"
+    },
+    {
+      "midi": 105,
+      "frequencyHz": 3604.140368,
+      "asset": "assets/audio/reference_piano/samples/A7.ogg"
+    },
+    {
+      "midi": 108,
+      "frequencyHz": 4433.907464,
+      "asset": "assets/audio/reference_piano/samples/C8.ogg"
+    }
+  ]
+}

@@ -1,10 +1,14 @@
 import 'package:flutter/material.dart';
 
+import '../screens/ai_assistant_screen.dart';
+import '../screens/ai_settings_screen.dart';
 import '../screens/calendar_screen.dart';
 import '../screens/daily_read_edit_screen.dart';
 import '../screens/day_detail_screen.dart';
 import '../screens/document_viewer_screen.dart';
 import '../screens/pitch_trace/pitch_trace_settings_screen.dart';
+import '../screens/pitch_trace/recording_report_screen.dart';
+import '../screens/practice_plan_screen.dart';
 import '../screens/text_edit_screen.dart';
 import '../screens/theme_settings_screen.dart';
 import 'app_routes.dart';
@@ -20,6 +24,29 @@ class AppRouter {
 
   static Route<dynamic> onGenerateRoute(RouteSettings settings) {
     switch (settings.name) {
+      case AppRoutes.aiAssistant:
+        return MaterialPageRoute(
+          builder: (_) => const AiAssistantScreen(),
+          settings: settings,
+        );
+      case AppRoutes.aiSettings:
+        return MaterialPageRoute(
+          builder: (_) => const AiSettingsScreen(),
+          settings: settings,
+        );
+      case AppRoutes.practicePlan:
+        return MaterialPageRoute(
+          builder: (_) =>
+              PracticePlanScreen(showTomorrow: settings.arguments == true),
+          settings: settings,
+        );
+      case AppRoutes.practiceProject:
+        final page = settings.arguments;
+        if (page is! PracticeProjectPage) return _invalidArguments(settings);
+        return MaterialPageRoute(
+          builder: (_) => PracticeProjectScreen(page: page),
+          settings: settings,
+        );
       case AppRoutes.calendar:
         return MaterialPageRoute(
           builder: (_) => const CalendarScreen(),
@@ -44,6 +71,27 @@ class AppRouter {
       case AppRoutes.pitchTraceSettings:
         return MaterialPageRoute(
           builder: (_) => const PitchTraceSettingsScreen(),
+          settings: settings,
+        );
+      case AppRoutes.recordingReports:
+        return MaterialPageRoute(
+          builder: (_) => const RecordingReportsScreen(),
+          settings: settings,
+        );
+      case AppRoutes.recordingReport:
+        final source = settings.arguments;
+        if (source is! RecordingReportSource) {
+          return _invalidArguments(settings);
+        }
+        return MaterialPageRoute(
+          builder: (_) => RecordingReportScreen(source: source),
+          settings: settings,
+        );
+      case AppRoutes.reportNote:
+        final args = settings.arguments;
+        if (args is! ReportNoteArguments) return _invalidArguments(settings);
+        return MaterialPageRoute(
+          builder: (_) => ReportNoteScreen(arguments: args),
           settings: settings,
         );
       case AppRoutes.themeSettings:

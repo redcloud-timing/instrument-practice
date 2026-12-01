@@ -1,9 +1,16 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
 import '../models/category.dart';
 import '../models/practice_log.dart';
+import '../models/recording_report.dart';
 import '../utils/app_constants.dart';
+
+part 'recording_report_store.dart';
 
 /// 数据库服务
 ///
@@ -30,6 +37,9 @@ class DatabaseService {
         }
         if (oldVersion < 3) {
           await _addCategorySortOrder(db);
+        }
+        if (oldVersion < 4) {
+          await RecordingReportStore._createTable(db);
         }
       },
     );
@@ -60,11 +70,12 @@ class DatabaseService {
     ''');
 
     await _createCategoryTables(db);
+    await RecordingReportStore._createTable(db);
   }
 
   Future<void> _createCategoryTables(Database db) async {
     await db.execute('''
-      CREATE TABLE categories (
+      CREATE TABLE IF NOT EXISTS categories (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL,
         sort_order INTEGER NOT NULL DEFAULT 0,
@@ -73,7 +84,7 @@ class DatabaseService {
     ''');
 
     await db.execute('''
-      CREATE TABLE category_items (
+      CREATE TABLE IF NOT EXISTS category_items (
         category_id INTEGER NOT NULL,
         item_uri TEXT NOT NULL,
         PRIMARY KEY (category_id, item_uri),
@@ -83,6 +94,8 @@ class DatabaseService {
   }
 
   Future<void> _addCategorySortOrder(Database db) async {
+    final columns = await db.rawQuery('PRAGMA table_info(categories)');
+    if (columns.any((column) => column['name'] == 'sort_order')) return;
     await db.execute(
       'ALTER TABLE categories ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0',
     );
@@ -176,6 +189,18 @@ class DatabaseService {
     return rows.first['setting_value'] as String;
   }
 
+  Future<List<String>> settingKeysWithPrefix(String prefix) async {
+    final db = await _db;
+    final rows = await db.query(
+      'app_settings',
+      columns: ['setting_key'],
+      where: 'setting_key GLOB ?',
+      whereArgs: ['$prefix*'],
+      orderBy: 'setting_key DESC',
+    );
+    return [for (final row in rows) row['setting_key'] as String];
+  }
+
   Future<void> setSetting(String key, String value) async {
     final db = await _db;
     await db.insert('app_settings', {
@@ -187,6 +212,71 @@ class DatabaseService {
   Future<void> deleteSetting(String key) async {
     final db = await _db;
     await db.delete('app_settings', where: 'setting_key = ?', whereArgs: [key]);
+  }
+
+  Future<String> updateSetting(
+    String key,
+    String Function(String?) update,
+  ) async {
+    final db = await _db;
+    return db.transaction((txn) async {
+      final rows = await txn.query(
+        'app_settings',
+        where: 'setting_key = ?',
+        whereArgs: [key],
+      );
+      final value = update(rows.firstOrNull?['setting_value'] as String?);
+      await txn.insert('app_settings', {
+        'setting_key': key,
+        'setting_value': value,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      return value;
+    });
+  }
+
+  static String projectDurationKey(String id) => 'practice_project_time_v1_$id';
+
+  Future<void> finishPracticeTimer({
+    required String date,
+    required int seconds,
+    required Map<String, int> projectSeconds,
+  }) async {
+    final db = await _db;
+    await db.transaction((txn) async {
+      final now = DateTime.now().toIso8601String();
+      await txn.insert('practice_logs', {
+        'practice_date': date,
+        'duration_seconds': 0,
+        'created_at': now,
+        'updated_at': now,
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      await txn.rawUpdate(
+        '''
+        UPDATE practice_logs SET duration_seconds = duration_seconds + ?, updated_at = ?
+        WHERE practice_date = ?
+      ''',
+        [seconds, now, date],
+      );
+      for (final entry in projectSeconds.entries) {
+        if (entry.value <= 0) continue;
+        final key = projectDurationKey(entry.key);
+        await txn.insert('app_settings', {
+          'setting_key': key,
+          'setting_value': '0',
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+        await txn.rawUpdate(
+          '''
+          UPDATE app_settings SET setting_value = CAST(setting_value AS INTEGER) + ? WHERE setting_key = ?
+        ''',
+          [entry.value, key],
+        );
+      }
+      await txn.delete(
+        'app_settings',
+        where: 'setting_key = ?',
+        whereArgs: [AppConstants.timerStartKey],
+      );
+    });
   }
 
   // ==================== 栏目管理 ====================
