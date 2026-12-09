@@ -9,3 +9,31 @@ class PitchViewport {
   double yForMidi(double midi, double height) =>
       height - (midi - minMidi + 0.5) / span * height;
 }
+
+/// Horizontal geometry shared by the pitch trace, playhead, and time axis.
+class PitchTimeline {
+  const PitchTimeline({required this.anchorMs, required this.durationMs});
+
+  static const playheadFraction = 0.618;
+
+  final int anchorMs;
+  final int durationMs;
+
+  double get startMs => anchorMs - durationMs * playheadFraction;
+  double get endMs => startMs + durationMs;
+
+  bool contains(int timestampMs) =>
+      timestampMs >= startMs && timestampMs <= endMs;
+
+  double xForTimestamp(int timestampMs, double width, double noteMargin) =>
+      noteMargin + (timestampMs - startMs) / durationMs * (width - noteMargin);
+
+  @override
+  bool operator ==(Object other) =>
+      other is PitchTimeline &&
+      other.anchorMs == anchorMs &&
+      other.durationMs == durationMs;
+
+  @override
+  int get hashCode => Object.hash(anchorMs, durationMs);
+}

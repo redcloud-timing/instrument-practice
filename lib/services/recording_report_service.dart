@@ -54,6 +54,8 @@ class RecordingReportService {
           hopMs: (audio['hopMs'] as num).toDouble(),
           durationMs: audio['durationMs'] as int,
           settings: basis,
+          sound: audio['sound'] as Float64List,
+          alternatives: audio['alternatives'] as Float64List?,
         ));
         await store.complete(id, report, settings: basis);
         return id;
@@ -63,12 +65,22 @@ class RecordingReportService {
     });
   }
 
-  Future<void> playExcerpt(String path, int startMs, int endMs) =>
-      _playback.invokeMethod<void>('playReportExcerpt', {
-        'path': path,
-        'startMs': startMs,
-        'endMs': endMs,
-      });
+  Future<void> playAudio(
+    String path, {
+    List<ReportPlaybackRange>? ranges,
+    bool loop = false,
+    int initialPositionMs = 0,
+    bool fadeEdges = true,
+  }) => _playback.invokeMethod<void>('playReportAudio', {
+    'path': path,
+    if (loop) 'loop': true,
+    if (initialPositionMs > 0) 'initialPositionMs': initialPositionMs,
+    if (!fadeEdges) 'fadeEdges': false,
+    if (ranges != null)
+      'ranges': [
+        for (final range in ranges) [range.startMs, range.endMs],
+      ],
+  });
 }
 
 RecordingReportAnalysis _analyze(
@@ -77,6 +89,8 @@ RecordingReportAnalysis _analyze(
     double hopMs,
     int durationMs,
     ReportAnalysisSettings settings,
+    Float64List sound,
+    Float64List? alternatives,
   })
   audio,
 ) => analyzeRecordingFrames(
@@ -84,4 +98,6 @@ RecordingReportAnalysis _analyze(
   audio.hopMs,
   audio.durationMs,
   audio.settings,
+  sound: audio.sound,
+  alternatives: audio.alternatives,
 );

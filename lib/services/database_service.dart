@@ -201,6 +201,21 @@ class DatabaseService {
     return [for (final row in rows) row['setting_key'] as String];
   }
 
+  Future<Map<String, String>> settingsWithPrefix(String prefix) async {
+    final db = await _db;
+    final rows = await db.query(
+      'app_settings',
+      columns: ['setting_key', 'setting_value'],
+      where: 'setting_key GLOB ?',
+      whereArgs: ['$prefix*'],
+    );
+    return {
+      for (final row in rows)
+        (row['setting_key'] as String).substring(prefix.length):
+            row['setting_value'] as String,
+    };
+  }
+
   Future<void> setSetting(String key, String value) async {
     final db = await _db;
     await db.insert('app_settings', {

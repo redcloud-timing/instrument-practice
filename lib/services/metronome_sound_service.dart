@@ -1,35 +1,63 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 
 import '../models/metronome_preset.dart';
 
 enum MetronomeSoundRole { downbeat, upbeat, subdivision, rest }
 
-/// 节拍音效服务
-///
-/// 通过 MethodChannel 调用原生音频播放，支持多种音效风格和震动反馈。
+typedef MetronomeTick = ({int beat, int subdivision, bool pulse});
+typedef MetronomePattern = ({
+  int bpm,
+  List<List<MetronomeSoundRole>> roles,
+  MetronomeSoundStyle soundStyle,
+  bool vibrate,
+});
+
+/// Commands the Android metronome and receives its current beat for the UI.
 class MetronomeSoundService {
-  static const MethodChannel _channel = MethodChannel(
-    'flute_practice/metronome',
-  );
+  MetronomeSoundService() {
+    _channel.setMethodCallHandler(_handleEvent);
+  }
 
-  Future<void> playTick({
-    required MetronomeSoundRole role,
-    required MetronomeSoundStyle soundStyle,
-    required bool vibrate,
-  }) async {
-    if (role == MetronomeSoundRole.rest && !vibrate) return;
+  static const _channel = MethodChannel('flute_practice/metronome');
+  final _ticks = StreamController<MetronomeTick>.broadcast();
+  final _failures = StreamController<String>.broadcast();
 
-    try {
-      await _channel.invokeMethod<void>('tick', {
-        'role': role.name,
-        'soundStyle': soundStyle.name,
-        'vibrate': vibrate,
-      });
-    } on PlatformException {
-      if (role != MetronomeSoundRole.rest &&
-          soundStyle != MetronomeSoundStyle.silent) {
-        await SystemSound.play(SystemSoundType.click);
-      }
+  Stream<MetronomeTick> get ticks => _ticks.stream;
+  Stream<String> get failures => _failures.stream;
+
+  Future<void> _handleEvent(MethodCall call) async {
+    if (call.method == 'onTick') {
+      final data = call.arguments as Map;
+      _ticks.add((
+        beat: data['beat'] as int,
+        subdivision: data['subdivision'] as int,
+        pulse: data['pulse'] as bool,
+      ));
+    } else if (call.method == 'onFailure') {
+      _failures.add(call.arguments as String);
     }
+  }
+
+  Future<void> start(MetronomePattern pattern) => _send('start', pattern);
+  Future<void> update(MetronomePattern pattern) => _send('update', pattern);
+  Future<void> stop() => _channel.invokeMethod<void>('stop');
+
+  Future<void> _send(String method, MetronomePattern pattern) =>
+      _channel.invokeMethod<void>(method, {
+        'bpm': pattern.bpm,
+        'roles': [
+          for (final beat in pattern.roles)
+            [for (final role in beat) role.name],
+        ],
+        'soundStyle': pattern.soundStyle.name,
+        'vibrate': pattern.vibrate,
+      });
+
+  void dispose() {
+    _channel.setMethodCallHandler(null);
+    unawaited(_ticks.close());
+    unawaited(_failures.close());
   }
 }

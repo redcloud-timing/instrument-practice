@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'practice_ai_reference.dart';
+
 enum PracticePrompt {
   note(
     'AI 整理',
@@ -7,7 +9,7 @@ enum PracticePrompt {
   ),
   plan(
     '练习清单',
-    '''优先采用用户明确说的次日练习安排。报告用于补充对应项目的练习重点。没有明确安排时，可从记录里提出少量可执行的建议。用户没有给出时长时留空。只有报告实际测量支持的结论才能归因给报告。''',
+    '''优先采用用户明确说的次日练习安排。没有明确安排时，根据练习记录提出少量可执行的项目。每个项目给出名字、具体内容和计划时长。用户未指定时长时，根据项目内容安排合理的分钟数。只有报告实际测量支持的结论才能归因给报告。''',
   );
 
   const PracticePrompt(this.label, this.defaultText);
@@ -15,6 +17,18 @@ enum PracticePrompt {
   final String label;
   final String defaultText;
 }
+
+enum AiRuleScope {
+  chat('对话'),
+  note('整理笔记'),
+  plan('练习清单');
+
+  const AiRuleScope(this.label);
+
+  final String label;
+}
+
+typedef AiRule = ({AiRuleScope scope, String text});
 
 class PracticeAiSettings {
   static const deepSeekUrl = 'https://api.deepseek.com';
@@ -27,17 +41,31 @@ class PracticeAiSettings {
     this.model = deepSeekModel,
     this.notePrompt = '',
     this.planPrompt = '',
+    this.defaultReferences = const AiReferenceScope(),
+    this.rules = const [],
   });
 
   final String baseUrl;
   final String model;
   final String notePrompt;
   final String planPrompt;
+  final AiReferenceScope defaultReferences;
+  final List<AiRule> rules;
 
   String prompt(PracticePrompt kind) {
     final text = kind == PracticePrompt.note ? notePrompt : planPrompt;
     return text.isEmpty ? kind.defaultText : text;
   }
+
+  String ruleInstructions(AiRuleScope scope) {
+    final relevant = rules.where((rule) => rule.scope == scope);
+    if (relevant.isEmpty) return '';
+    final lines = relevant.map((rule) => '- ${rule.text}').join('\n');
+    return '\n用户保存的长期规则。与上面的默认做法不同时，优先采用这些规则：\n$lines';
+  }
+
+  String effectivePrompt(PracticePrompt kind) =>
+      '${prompt(kind)}${ruleInstructions(kind == PracticePrompt.note ? AiRuleScope.note : AiRuleScope.plan)}';
 
   Uri get endpoint {
     final uri = Uri.parse(baseUrl);
@@ -54,11 +82,15 @@ class PracticeAiSettings {
     String? model,
     String? notePrompt,
     String? planPrompt,
+    AiReferenceScope? defaultReferences,
+    List<AiRule>? rules,
   }) => PracticeAiSettings(
     baseUrl: baseUrl ?? this.baseUrl,
     model: model ?? this.model,
     notePrompt: notePrompt ?? this.notePrompt,
     planPrompt: planPrompt ?? this.planPrompt,
+    defaultReferences: defaultReferences ?? this.defaultReferences,
+    rules: rules ?? this.rules,
   );
 
   Map<String, Object?> toJson() => {
@@ -66,6 +98,10 @@ class PracticeAiSettings {
     'model': model,
     'notePrompt': notePrompt,
     'planPrompt': planPrompt,
+    'defaultReferences': defaultReferences.toJson(),
+    'rules': [
+      for (final rule in rules) {'scope': rule.scope.name, 'text': rule.text},
+    ],
   };
 
   factory PracticeAiSettings.read(String? value) {
@@ -78,6 +114,18 @@ class PracticeAiSettings {
           model: data['model'] as String? ?? deepSeekModel,
           notePrompt: data['notePrompt'] as String? ?? '',
           planPrompt: data['planPrompt'] as String? ?? '',
+          defaultReferences: AiReferenceScope.read(data['defaultReferences']),
+          rules: [
+            if (data['rules'] case final List rules)
+              for (final rule in rules)
+                if (rule case {
+                  'scope': final String scope,
+                  'text': final String text,
+                })
+                  for (final kind in AiRuleScope.values)
+                    if (kind.name == scope && text.trim().isNotEmpty)
+                      (scope: kind, text: text),
+          ],
         );
       } on FormatException {
         return const PracticeAiSettings();
@@ -138,7 +186,11 @@ class PracticeProject {
     this.manual = false,
   });
 
-  static const maxItems = 3;
+  static int _nextId = 0;
+
+  static String newId(String prefix) =>
+      '$prefix-${DateTime.now().microsecondsSinceEpoch}-${_nextId++}';
+
   final String id;
   final String title;
   final String focus;
@@ -176,33 +228,5 @@ class PracticeProject {
         optional: json['optional'] as bool? ?? false,
         reportIds: (json['reportIds'] as List? ?? []).whereType<int>().toList(),
         manual: json['manual'] as bool? ?? false,
-      );
-}
-
-class PracticeChecklist {
-  const PracticeChecklist({
-    required this.id,
-    required this.title,
-    required this.items,
-  });
-
-  final String id;
-  final String title;
-  final List<PracticeProject> items;
-
-  Map<String, Object?> toJson() => {
-    'id': id,
-    'title': title,
-    'items': items.map((item) => item.toJson()).toList(),
-  };
-
-  factory PracticeChecklist.fromJson(Map<String, dynamic> data) =>
-      PracticeChecklist(
-        id: data['id'] as String,
-        title: data['title'] as String,
-        items: [
-          for (final item in data['items'] as List)
-            PracticeProject.fromJson(item as Map<String, dynamic>),
-        ],
       );
 }

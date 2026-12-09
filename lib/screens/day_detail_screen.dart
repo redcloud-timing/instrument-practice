@@ -10,6 +10,7 @@ import '../controllers/practice_controller.dart';
 import '../models/practice_ai.dart';
 import '../routes/app_routes.dart';
 import '../services/deepseek_service.dart';
+import '../utils/app_date_utils.dart';
 import 'ai_settings_screen.dart';
 
 class DayDetailScreen extends StatefulWidget {
@@ -116,14 +117,14 @@ class _DayDetailScreenState extends State<DayDetailScreen> {
     );
   }
 
-  Future<void> _toggleAi() async {
-    if (_showOrganized) {
-      if (_organizedSave?.isActive == true) _persistOrganized();
-      FocusManager.instance.primaryFocus?.unfocus();
-      setState(() => _showOrganized = false);
-      return;
-    }
-    if (_organizing) return;
+  void _showOriginal() {
+    if (_organizedSave?.isActive == true) _persistOrganized();
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => _showOrganized = false);
+  }
+
+  Future<void> _showAi() async {
+    if (_organizing || _showOrganized) return;
     final composing = _noteController.value.composing;
     if (composing.isValid && !composing.isCollapsed) {
       showAiError(context, const DeepSeekException('请先提交输入法中的文字，再点 AI。'));
@@ -132,16 +133,19 @@ class _DayDetailScreenState extends State<DayDetailScreen> {
     await _runAi();
   }
 
-  Future<void> _runAi({bool planOnly = false}) async {
+  Future<void> _runAi({bool planOnly = false, bool refresh = false}) async {
     final ai = _ai;
     final original = PracticeController.normalizePracticeNote(
       _noteController.text,
     );
     if (ai == null || _organizing) return;
-    if (original.trim().isEmpty) {
-      showAiError(context, const DeepSeekException('先写下或口述今天的练习记录。'));
-      return;
-    }
+    final displayedSeconds = _durationSecondsForSave();
+    final recordedSeconds =
+        _practiceController.logForDate(widget.date)?.durationSeconds ?? 0;
+    final practiceSeconds =
+        displayedSeconds == (recordedSeconds / 60).round() * 60
+        ? null
+        : displayedSeconds;
     if (_organizedSave?.isActive == true) _persistOrganized();
     FocusManager.instance.primaryFocus?.unfocus();
     final titles =
@@ -155,7 +159,10 @@ class _DayDetailScreenState extends State<DayDetailScreen> {
     try {
       final cached = await ai.readReview(widget.date);
       if (!mounted) return;
-      if (!planOnly && cached != null && cached.original == original) {
+      if (!planOnly &&
+          !refresh &&
+          cached != null &&
+          cached.original == original) {
         _organizedController.text = cached.note;
         setState(() {
           _review = cached;
@@ -173,12 +180,13 @@ class _DayDetailScreenState extends State<DayDetailScreen> {
         original: original,
         pieceTitles: titles,
         planOnly: planOnly,
+        practiceSeconds: practiceSeconds,
         onNote: (review) {
           if (!mounted) return;
           if (first) _organizedController.text = review.note;
           setState(() {
             _review = review;
-            if (first) _showOrganized = true;
+            if (first && !planOnly) _showOrganized = true;
             first = false;
           });
         },
@@ -188,6 +196,12 @@ class _DayDetailScreenState extends State<DayDetailScreen> {
     } finally {
       if (mounted) setState(() => _organizing = false);
     }
+  }
+
+  void _openNextPlan() {
+    final date = widget.date;
+    final next = DateTime(date.year, date.month, date.day + 1);
+    Navigator.pushNamed(context, AppRoutes.practicePlan, arguments: next);
   }
 
   void _scheduleAutoSave() {
@@ -351,6 +365,12 @@ class _DayDetailScreenState extends State<DayDetailScreen> {
       appBar: AppBar(
         title: const Text('练习记录'),
         actions: [
+          if (_showOrganized)
+            IconButton(
+              tooltip: '重新分析',
+              onPressed: _organizing ? null : () => _runAi(refresh: true),
+              icon: const Icon(Icons.refresh),
+            ),
           IconButton(
             tooltip: '缩小字体',
             onPressed: fontSize > PracticeController.practiceNoteMinFontSize
@@ -375,21 +395,6 @@ class _DayDetailScreenState extends State<DayDetailScreen> {
                 : null,
             icon: const Icon(Icons.add_circle_outline),
           ),
-          if (_ai != null)
-            SizedBox(
-              width: 67,
-              child: TextButton(
-                onPressed: _organizing && !_showOrganized ? null : _toggleAi,
-                style: TextButton.styleFrom(padding: EdgeInsets.zero),
-                child: Text(
-                  _showOrganized
-                      ? '原文'
-                      : _organizing
-                      ? '整理中'
-                      : 'AI',
-                ),
-              ),
-            ),
         ],
       ),
       body: SafeArea(
@@ -402,6 +407,57 @@ class _DayDetailScreenState extends State<DayDetailScreen> {
                 minutesController: _minutesController,
               ),
             ),
+            if (_ai != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                child: SegmentedButton<bool>(
+                  expandedInsets: EdgeInsets.zero,
+                  showSelectedIcon: false,
+                  segments: [
+                    const ButtonSegment(value: false, label: Text('原文')),
+                    ButtonSegment(
+                      value: true,
+                      label: const Text('AI'),
+                      enabled: !_organizing || _showOrganized,
+                      icon: _organizing && !_showOrganized
+                          ? const SizedBox.square(
+                              dimension: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                semanticsLabel: '正在整理',
+                              ),
+                            )
+                          : null,
+                    ),
+                  ],
+                  selected: {_showOrganized},
+                  onSelectionChanged: (selection) {
+                    if (selection.single) {
+                      _showAi();
+                    } else {
+                      _showOriginal();
+                    }
+                  },
+                  style: ButtonStyle(
+                    minimumSize: const WidgetStatePropertyAll(Size(0, 46)),
+                    textStyle: WidgetStatePropertyAll(
+                      Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    backgroundColor: WidgetStateProperty.resolveWith(
+                      (states) => states.contains(WidgetState.selected)
+                          ? colorScheme.primary
+                          : colorScheme.surfaceContainerLow,
+                    ),
+                    foregroundColor: WidgetStateProperty.resolveWith(
+                      (states) => states.contains(WidgetState.selected)
+                          ? colorScheme.onPrimary
+                          : colorScheme.onSurface,
+                    ),
+                  ),
+                ),
+              ),
             Expanded(
               child: Container(
                 width: double.infinity,
@@ -421,13 +477,22 @@ class _DayDetailScreenState extends State<DayDetailScreen> {
                         Expanded(
                           child: _NotebookTitle(organized: _showOrganized),
                         ),
-                        if (_showOrganized &&
-                            !_organizing &&
-                            _review?.planPending == true)
-                          TextButton(
-                            onPressed: () => _runAi(planOnly: true),
-                            child: const Text('重试清单'),
-                          ),
+                        if (_showOrganized && !_organizing)
+                          if (_review?.planPending == true)
+                            TextButton(
+                              onPressed: () => _runAi(planOnly: true),
+                              child: const Text('重试次日安排'),
+                            )
+                          else if (_review != null)
+                            TextButton(
+                              onPressed: _openNextPlan,
+                              child: Text(
+                                AppDateUtils.dateOnly(widget.date) ==
+                                        AppDateUtils.dateOnly(DateTime.now())
+                                    ? '查看明天安排'
+                                    : '查看次日安排',
+                              ),
+                            ),
                       ],
                     ),
                     const SizedBox(height: 10),

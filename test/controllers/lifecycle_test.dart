@@ -21,35 +21,23 @@ void main() {
       mockSound = MockMetronomeSoundService();
       controller = MetronomeController(mockDb, mockSound);
       await controller.init();
-      controller.attachLifecycleObserver();
     });
 
     tearDown(() {
       controller.dispose();
     });
 
-    test('后台暂停：运行中切后台自动停止', () {
+    test('后台仍沿用同一个节拍，不重新开始小节', () {
       controller.start();
-      expect(controller.isRunning, isTrue);
-
       final binding = TestWidgetsFlutterBinding.instance;
       binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-
-      expect(controller.isRunning, isFalse);
-    });
-
-    test('前台恢复：后台暂停后切回前台自动恢复', () {
-      controller.start();
       expect(controller.isRunning, isTrue);
+      expect(mockSound.stopCount, 0);
 
-      final binding = TestWidgetsFlutterBinding.instance;
-      // 进入后台
-      binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      expect(controller.isRunning, isFalse);
-
-      // 回到前台
       binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      expect(controller.isRunning, isTrue);
+      mockSound.emitTick(3, 0);
+      expect(controller.currentBeat, 3);
+      expect(mockSound.playCount, 1);
     });
 
     test('手动停止后不自动恢复', () {
@@ -75,13 +63,13 @@ void main() {
       expect(controller.isRunning, isFalse);
     });
 
-    test('hidden 状态也触发暂停', () {
+    test('hidden 状态保留节拍', () {
       controller.start();
 
       final binding = TestWidgetsFlutterBinding.instance;
       binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
 
-      expect(controller.isRunning, isFalse);
+      expect(controller.isRunning, isTrue);
     });
   });
 
@@ -95,7 +83,6 @@ void main() {
       mockPitchService = MockPitchTraceService();
       controller = PitchTraceController(mockDb, mockPitchService);
       await controller.init();
-      controller.attachLifecycleObserver();
     });
 
     tearDown(() {
@@ -103,30 +90,28 @@ void main() {
       mockPitchService.dispose();
     });
 
-    test('后台暂停：运行中切后台自动停止', () async {
+    test('锁屏和解锁保留同一份录音和已录位置', () async {
       await controller.start();
-      expect(controller.isRunning, isTrue);
-
+      final startedAt = controller.recordingStartTimestampMs;
       final binding = TestWidgetsFlutterBinding.instance;
       binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-
-      // 等待异步停止完成
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(controller.isRunning, isFalse);
-    });
-
-    test('前台恢复：后台暂停后切回前台自动恢复', () async {
-      await controller.start();
       expect(controller.isRunning, isTrue);
-
-      final binding = TestWidgetsFlutterBinding.instance;
-      binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(controller.isRunning, isFalse);
+      expect(mockPitchService.stoppedPath, isNull);
 
       binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(controller.recordingStartTimestampMs, startedAt);
       expect(controller.isRunning, isTrue);
+    });
+
+    test('手动暂停的录音在解锁后仍暂停', () async {
+      await controller.start();
+      await controller.pauseRecording();
+      final binding = TestWidgetsFlutterBinding.instance;
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      expect(controller.isRunning, isTrue);
+      expect(controller.isRecordingPaused, isTrue);
+      expect(mockPitchService.stoppedPath, isNull);
     });
 
     test('手动停止后不自动恢复', () async {

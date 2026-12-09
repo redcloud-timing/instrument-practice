@@ -74,6 +74,13 @@ class MockDatabaseService implements DatabaseService {
         ..sort((a, b) => b.compareTo(a));
 
   @override
+  Future<Map<String, String>> settingsWithPrefix(String prefix) async => {
+    for (final entry in _settings.entries)
+      if (entry.key.startsWith(prefix))
+        entry.key.substring(prefix.length): entry.value,
+  };
+
+  @override
   Future<void> setSetting(String key, String value) async {
     _settings[key] = value;
   }

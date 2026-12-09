@@ -5,138 +5,52 @@ import 'package:flutter/material.dart';
 import '../../models/musical_scale.dart';
 import '../../models/pitch_reading.dart';
 import '../pitch_trace_screen.dart';
+import 'pitch_accuracy_colors.dart';
 import 'pitch_viewport.dart';
 
 const _noteMargin = PitchViewport.noteMargin;
 
-class PlaybackPositionLine extends StatelessWidget {
-  const PlaybackPositionLine({
-    super.key,
-    required this.playbackPositionMs,
-    required this.recordingFirstMs,
-    required this.cursorTimestamp,
-    required this.visibleDurationMs,
-    required this.colors,
-    this.noteMargin = _noteMargin,
-  });
-
-  final int playbackPositionMs;
-  final int recordingFirstMs;
-  final int cursorTimestamp;
-  final int visibleDurationMs;
-  final PitchCanvasColors colors;
-  final double noteMargin;
-
-  @override
-  Widget build(BuildContext context) {
-    return CustomPaint(
-      painter: PlaybackPositionPainter(
-        playbackPositionMs: playbackPositionMs,
-        recordingFirstMs: recordingFirstMs,
-        colors: colors,
-        cursorTimestamp: cursorTimestamp,
-        visibleDurationMs: visibleDurationMs,
-        noteMargin: noteMargin,
-      ),
-      size: Size.infinite,
-    );
-  }
-}
-
-class PlaybackPositionPainter extends CustomPainter {
-  const PlaybackPositionPainter({
-    required this.playbackPositionMs,
-    required this.recordingFirstMs,
-    required this.cursorTimestamp,
-    required this.visibleDurationMs,
-    required this.colors,
-    this.noteMargin = _noteMargin,
-  });
-
-  final int playbackPositionMs;
-  final int recordingFirstMs;
-  final int cursorTimestamp;
-  final int visibleDurationMs;
-  final PitchCanvasColors colors;
-  final double noteMargin;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final plotWidth = size.width - noteMargin;
-    final playbackTs = recordingFirstMs + playbackPositionMs;
-    final age = (cursorTimestamp - playbackTs) / visibleDurationMs;
-    final x = noteMargin + plotWidth * (1 - age);
-
-    canvas.drawLine(
-      Offset(x, 0),
-      Offset(x, size.height),
-      Paint()
-        ..color = colors.playbackCursor.withValues(alpha: 0.18)
-        ..strokeWidth = 9.0,
-    );
-    canvas.drawLine(
-      Offset(x, 0),
-      Offset(x, size.height),
-      Paint()
-        ..color = colors.playbackCursor
-        ..strokeWidth = 3.0,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant PlaybackPositionPainter oldDelegate) {
-    return oldDelegate.playbackPositionMs != playbackPositionMs ||
-        oldDelegate.noteMargin != noteMargin ||
-        oldDelegate.cursorTimestamp != cursorTimestamp ||
-        oldDelegate.visibleDurationMs != visibleDurationMs ||
-        oldDelegate.recordingFirstMs != recordingFirstMs ||
-        oldDelegate.colors != colors;
-  }
-}
+const pitchRulerHeight = 82.0;
 
 class TimeAxis extends StatelessWidget {
   const TimeAxis({
     super.key,
-    required this.cursorTimestamp,
-    required this.visibleDurationMs,
-    required this.scrollOffsetMs,
-    required this.autoFollow,
-    required this.historyNotEmpty,
+    required this.timeline,
     required this.recordingStartMs,
+    required this.recordingEndMs,
+    required this.playheadMs,
     required this.colors,
-    this.noteMargin = _noteMargin,
+    required this.noteMargin,
   });
 
-  final int? cursorTimestamp;
-  final int visibleDurationMs;
-  final double scrollOffsetMs;
-  final bool autoFollow;
-  final bool historyNotEmpty;
+  final PitchTimeline? timeline;
   final int? recordingStartMs;
+  final int? recordingEndMs;
+  final int? playheadMs;
   final PitchCanvasColors colors;
   final double noteMargin;
 
   @override
   Widget build(BuildContext context) {
-    if (cursorTimestamp == null) return const SizedBox.shrink();
+    final window = timeline;
+    final startMs = recordingStartMs;
+    final endMs = recordingEndMs;
+    if (window == null || startMs == null || endMs == null) {
+      return const SizedBox.shrink();
+    }
 
     return SizedBox(
       height: 24,
-      child: Padding(
-        padding: EdgeInsets.symmetric(
-          horizontal: noteMargin == PitchViewport.pianoWidth ? 0 : 8,
+      child: CustomPaint(
+        painter: TimeAxisPainter(
+          timeline: window,
+          recordingStartMs: startMs,
+          recordingEndMs: endMs,
+          playheadMs: playheadMs,
+          colors: colors,
+          noteMargin: noteMargin,
         ),
-        child: CustomPaint(
-          painter: TimeAxisPainter(
-            cursorTimestamp: cursorTimestamp,
-            visibleDurationMs: visibleDurationMs,
-            scrollOffsetMs: scrollOffsetMs,
-            recordingStartMs: recordingStartMs,
-            colors: colors,
-            noteMargin: noteMargin,
-          ),
-          size: Size.infinite,
-        ),
+        size: Size.infinite,
       ),
     );
   }
@@ -144,111 +58,128 @@ class TimeAxis extends StatelessWidget {
 
 class TimeAxisPainter extends CustomPainter {
   const TimeAxisPainter({
-    required this.cursorTimestamp,
-    required this.visibleDurationMs,
-    required this.scrollOffsetMs,
+    required this.timeline,
     required this.recordingStartMs,
+    required this.recordingEndMs,
+    required this.playheadMs,
     required this.colors,
-    this.noteMargin = _noteMargin,
+    required this.noteMargin,
   });
 
-  final int? cursorTimestamp;
-  final int visibleDurationMs;
-  final double scrollOffsetMs;
-  final int? recordingStartMs;
+  final PitchTimeline timeline;
+  final int recordingStartMs;
+  final int recordingEndMs;
+  final int? playheadMs;
   final PitchCanvasColors colors;
   final double noteMargin;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final cursor = cursorTimestamp;
-    if (cursor == null) return;
+    final plotWidth = size.width - noteMargin;
+    if (plotWidth <= 0) return;
+    final baseline = Paint()
+      ..color = colors.separator
+      ..strokeWidth = 0.5;
+    canvas.drawLine(Offset(noteMargin, 0), Offset(size.width, 0), baseline);
 
-    final w = size.width;
-    final h = size.height;
-    final plotWidth = w - noteMargin;
-    final recStart = recordingStartMs;
-    final leftEdge = cursor - visibleDurationMs;
+    final playhead = playheadMs;
+    final playheadX = playhead != null && timeline.contains(playhead)
+        ? timeline.xForTimestamp(playhead, size.width, noteMargin)
+        : null;
+    final playheadLabel = playheadX == null
+        ? null
+        : _timeLabel(playhead! - recordingStartMs, isPlayhead: true);
+    final playheadLabelLeft = playheadLabel == null
+        ? null
+        : _labelLeft(playheadX!, playheadLabel.width, size.width);
 
-    canvas.drawLine(
-      Offset(noteMargin, 0),
-      Offset(w, 0),
-      Paint()
-        ..color = colors.separator
-        ..strokeWidth = 0.5,
+    final majorStepMs =
+        (timeline.durationMs * 38 / plotWidth / 1000).ceil() * 1000;
+    final minorStepMs = majorStepMs == 1000 ? 250 : majorStepMs ~/ 2;
+    final elapsedVisibleStart = math.max(
+      0,
+      timeline.startMs - recordingStartMs,
     );
+    final firstTick = (elapsedVisibleStart / minorStepMs).ceil() * minorStepMs;
+    final lastTick =
+        math.min(timeline.endMs, recordingEndMs) - recordingStartMs;
+    final tickPaint = Paint()..strokeWidth = 0.8;
 
-    const majorIntervalMs = 1000;
-    final minorStepMs = visibleDurationMs <= 8000 ? 250 : 500;
-    final firstMinorTickMs = (leftEdge / minorStepMs).ceil() * minorStepMs;
-
-    var t = firstMinorTickMs;
-    while (t <= cursor) {
-      final age = (cursor - t) / visibleDurationMs;
-      final x = noteMargin + plotWidth * (1 - age);
-      final isMajor = t % majorIntervalMs == 0;
-
-      canvas.drawLine(
-        Offset(x, 0),
-        Offset(x, isMajor ? 9 : 4),
-        Paint()
-          ..color = isMajor ? colors.majorTick : colors.minorTick
-          ..strokeWidth = isMajor ? 1.1 : 0.6,
+    double? previousLabelRight;
+    for (var elapsed = firstTick; elapsed <= lastTick; elapsed += minorStepMs) {
+      final x = timeline.xForTimestamp(
+        recordingStartMs + elapsed,
+        size.width,
+        noteMargin,
       );
+      final major = elapsed % majorStepMs == 0;
+      tickPaint.color = major ? colors.majorTick : colors.minorTick;
+      canvas.drawLine(Offset(x, 0), Offset(x, major ? 8 : 4), tickPaint);
+      if (!major) continue;
 
-      if (recStart != null && isMajor) {
-        final elapsedSec = (t - recStart) ~/ 1000;
-        if (elapsedSec >= 0) {
-          final tp = TextPainter(
-            text: TextSpan(
-              text: '${elapsedSec}s',
-              style: TextStyle(color: colors.tickLabel, fontSize: 10),
-            ),
-            textDirection: TextDirection.ltr,
-          );
-          tp.layout();
-          tp.paint(canvas, Offset(x - tp.width / 2, h - tp.height - 2));
-        }
+      final label = _timeLabel(elapsed);
+      final left = _labelLeft(x, label.width, size.width);
+      final right = left + label.width;
+      if (previousLabelRight != null && left < previousLabelRight + 4) continue;
+      if (playheadLabelLeft != null &&
+          left < playheadLabelLeft + playheadLabel!.width + 5 &&
+          right > playheadLabelLeft - 5) {
+        continue;
       }
-
-      t += minorStepMs;
+      label.paint(canvas, Offset(left, size.height - label.height - 2));
+      previousLabelRight = right;
     }
 
-    if (recStart != null && recStart >= leftEdge && recStart <= cursor) {
-      final zeroAge = (cursor - recStart) / visibleDurationMs;
-      final zeroX = noteMargin + plotWidth * (1 - zeroAge);
+    if (playheadX != null && playheadLabel != null) {
       canvas.drawLine(
-        Offset(zeroX, 0),
-        Offset(zeroX, h),
+        Offset(playheadX, 0),
+        Offset(playheadX, 9),
         Paint()
-          ..color = colors.recordingMarker
+          ..color = colors.playhead
           ..strokeWidth = 1.5,
       );
-      final tp = TextPainter(
-        text: TextSpan(
-          text: '0s',
-          style: TextStyle(
-            color: colors.recordingMarker,
-            fontSize: 10,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
+      playheadLabel.paint(
+        canvas,
+        Offset(playheadLabelLeft!, size.height - playheadLabel.height - 2),
       );
-      tp.layout();
-      tp.paint(canvas, Offset(zeroX - tp.width / 2, h - tp.height - 2));
     }
+  }
+
+  double _labelLeft(double center, double width, double chartWidth) =>
+      (center - width / 2).clamp(
+        noteMargin,
+        math.max(noteMargin, chartWidth - width),
+      );
+
+  TextPainter _timeLabel(int elapsedMs, {bool isPlayhead = false}) {
+    final seconds = math.max(0, elapsedMs) ~/ 1000;
+    final tenths = isPlayhead ? '.${elapsedMs ~/ 100 % 10}' : '';
+    final text = seconds < 60
+        ? '$seconds${tenths}s'
+        : '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}$tenths';
+    final label = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          color: isPlayhead ? colors.playhead : colors.tickLabel,
+          fontSize: isPlayhead ? 11 : 10,
+          fontWeight: isPlayhead ? FontWeight.w600 : FontWeight.normal,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    );
+    return label..layout();
   }
 
   @override
-  bool shouldRepaint(covariant TimeAxisPainter oldDelegate) {
-    return oldDelegate.cursorTimestamp != cursorTimestamp ||
-        oldDelegate.visibleDurationMs != visibleDurationMs ||
-        oldDelegate.scrollOffsetMs != scrollOffsetMs ||
-        oldDelegate.recordingStartMs != recordingStartMs ||
-        oldDelegate.noteMargin != noteMargin ||
-        oldDelegate.colors != colors;
-  }
+  bool shouldRepaint(covariant TimeAxisPainter oldDelegate) =>
+      oldDelegate.timeline != timeline ||
+      oldDelegate.recordingStartMs != recordingStartMs ||
+      oldDelegate.recordingEndMs != recordingEndMs ||
+      oldDelegate.playheadMs != playheadMs ||
+      oldDelegate.noteMargin != noteMargin ||
+      oldDelegate.colors != colors;
 }
 
 class _PitchPoint {
@@ -262,16 +193,12 @@ class _PitchPoint {
 class PitchCanvasPainter extends CustomPainter {
   PitchCanvasPainter({
     required this.history,
-    required this.cursorTimestamp,
-    required this.visibleDurationMs,
+    required this.timeline,
+    required this.playheadMs,
     required this.verticalOffsetSemitones,
     required this.isRunning,
     required this.scale,
-    required this.centerMidi,
     required this.hasLoadedRecording,
-    required this.isPlaying,
-    required this.playbackPositionMs,
-    required this.recordingFirstMs,
     required this.colors,
     required this.minMidi,
     required this.maxMidi,
@@ -284,16 +211,12 @@ class PitchCanvasPainter extends CustomPainter {
   });
 
   final List<PitchReading> history;
-  final int? cursorTimestamp;
-  final int visibleDurationMs;
+  final PitchTimeline? timeline;
+  final int? playheadMs;
   final double verticalOffsetSemitones;
   final bool isRunning;
   final MusicalScale scale;
-  final int centerMidi;
   final bool hasLoadedRecording;
-  final bool isPlaying;
-  final int playbackPositionMs;
-  final int? recordingFirstMs;
   final PitchCanvasColors colors;
   final double minMidi;
   final double maxMidi;
@@ -314,20 +237,45 @@ class PitchCanvasPainter extends CustomPainter {
     final w = size.width;
     final h = size.height;
     _drawBackground(canvas, w, h);
-
-    if (history.isEmpty) {
-      _drawEmptyMessage(canvas, w, h);
-      return;
-    }
-    final cursor = cursorTimestamp;
-    if (cursor == null) {
-      _drawEmptyMessage(canvas, w, h);
-      return;
-    }
-
     _drawGrid(canvas, w, h);
-    _drawPitchTrace(canvas, w, h, cursor);
-    _drawScaleLabel(canvas, w);
+
+    final window = timeline;
+    if (history.isEmpty || window == null) {
+      _drawEmptyMessage(canvas, w, h);
+    } else {
+      _drawPitchTrace(canvas, size, window);
+      _drawScaleLabel(canvas, w);
+    }
+
+    final playhead = playheadMs;
+    if (window != null && playhead != null && window.contains(playhead)) {
+      _drawPlayhead(
+        canvas,
+        size,
+        window.xForTimestamp(playhead, w, noteMargin),
+      );
+    }
+  }
+
+  void _drawPlayhead(Canvas canvas, Size size, double x) {
+    const radius = 3.0;
+    const top = pitchRulerHeight + radius + 2;
+    if (size.width <= noteMargin || size.height <= top) return;
+    canvas.save();
+    canvas.clipRect(Rect.fromLTRB(noteMargin, 0, size.width, size.height));
+    canvas.drawLine(
+      Offset(x, top),
+      Offset(x, size.height),
+      Paint()
+        ..color = colors.playhead
+        ..strokeWidth = 1.5,
+    );
+    canvas.drawCircle(
+      Offset(x, top),
+      radius,
+      Paint()..color = isRunning ? colors.recordingMarker : colors.playhead,
+    );
+    canvas.restore();
   }
 
   void _drawBackground(Canvas canvas, double w, double h) {
@@ -339,7 +287,6 @@ class PitchCanvasPainter extends CustomPainter {
   }
 
   void _drawEmptyMessage(Canvas canvas, double w, double h) {
-    _drawGrid(canvas, w, h);
     final message = isRunning
         ? '等待声音输入...'
         : hasLoadedRecording
@@ -353,8 +300,18 @@ class PitchCanvasPainter extends CustomPainter {
       ),
       textDirection: TextDirection.ltr,
     );
-    tp.layout();
-    tp.paint(canvas, Offset(w / 2 - tp.width / 2, h / 2 - tp.height / 2));
+    final playhead = playheadMs;
+    final window = timeline;
+    final end = window != null && playhead != null && window.contains(playhead)
+        ? window.xForTimestamp(playhead, w, noteMargin)
+        : w;
+    final available = end - noteMargin;
+    if (available < 32) return;
+    tp.layout(maxWidth: available - 8);
+    tp.paint(
+      canvas,
+      Offset(noteMargin + (available - tp.width) / 2, (h - tp.height) / 2),
+    );
   }
 
   void _drawGrid(Canvas canvas, double w, double h) {
@@ -471,8 +428,9 @@ class PitchCanvasPainter extends CustomPainter {
     tp.paint(canvas, Offset(w - tp.width - 6, 4));
   }
 
-  void _drawPitchTrace(Canvas canvas, double w, double h, int cursor) {
-    final points = _visiblePitchPoints(w, h, cursor, history);
+  void _drawPitchTrace(Canvas canvas, Size size, PitchTimeline timeline) {
+    if (size.width <= noteMargin) return;
+    final points = _visiblePitchPoints(size, timeline);
 
     if (points.isEmpty) return;
 
@@ -480,86 +438,102 @@ class PitchCanvasPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.8
       ..strokeCap = StrokeCap.round;
+    final playhead = playheadMs;
+    final futureX = hasLoadedRecording && playhead != null
+        ? timeline.xForTimestamp(playhead, size.width, noteMargin)
+        : double.infinity;
+    const futureOpacity = 0.66;
+
+    canvas.save();
+    canvas.clipRect(Rect.fromLTRB(noteMargin, 0, size.width, size.height));
 
     for (var i = 1; i < points.length; i++) {
       final prev = points[i - 1];
       final curr = points[i];
 
-      if ((prev.midi - curr.midi).abs() > 4.0) continue;
+      if (curr.reading.startsAfterSilence ||
+          curr.reading.timestampMillis - prev.reading.timestampMillis >
+              maxPitchTraceGapMs ||
+          (prev.midi - curr.midi).abs() > 4.0) {
+        continue;
+      }
 
       // 使用平均音分偏差决定颜色
       final prevCents = prev.reading.centsFor(referenceA4Hz).toDouble();
       final currCents = curr.reading.centsFor(referenceA4Hz).toDouble();
       final avgCents = (prevCents + currCents) / 2;
-      linePaint.color = _segmentColor(avgCents);
-      canvas.drawLine(
-        Offset(prev.x, prev.y),
-        Offset(curr.x, curr.y),
-        linePaint,
-      );
+      final color = _tuningColor(avgCents);
+      final from = Offset(prev.x, prev.y);
+      final to = Offset(curr.x, curr.y);
+      if (from.dx < futureX && futureX < to.dx) {
+        final split = Offset.lerp(
+          from,
+          to,
+          (futureX - from.dx) / (to.dx - from.dx),
+        )!;
+        canvas.drawLine(
+          from,
+          split,
+          linePaint..color = color.withValues(alpha: 0.86),
+        );
+        canvas.drawLine(
+          split,
+          to,
+          linePaint..color = color.withValues(alpha: 0.86 * futureOpacity),
+        );
+      } else {
+        final opacity = from.dx >= futureX ? 0.86 * futureOpacity : 0.86;
+        canvas.drawLine(
+          from,
+          to,
+          linePaint..color = color.withValues(alpha: opacity),
+        );
+      }
     }
 
     final dotStep = math.max(1, points.length ~/ 80);
     for (var i = 0; i < points.length; i += dotStep) {
       final p = points[i];
       final cents = p.reading.centsFor(referenceA4Hz).toDouble();
-      final absCents = cents.abs();
-      Color baseColor;
-      if (absCents <= greenThresholdCents) {
-        baseColor = const Color(0xFF4CAF50);
-      } else if (absCents <= yellowThresholdCents) {
-        baseColor = const Color(0xFFFFC107);
-      } else {
-        baseColor = const Color(0xFFF44336);
-      }
+      final baseColor = _tuningColor(cents);
       final clarity = p.reading.clarity.clamp(0.0, 1.0);
       final radius = 0.9 + clarity * 0.8;
       canvas.drawCircle(
         Offset(p.x, p.y),
         radius,
-        Paint()..color = baseColor.withValues(alpha: 0.52),
+        Paint()
+          ..color = baseColor.withValues(
+            alpha: p.x > futureX ? 0.52 * futureOpacity : 0.52,
+          ),
       );
     }
+    canvas.restore();
   }
 
-  List<_PitchPoint> _visiblePitchPoints(
-    double w,
-    double h,
-    int cursor,
-    List<PitchReading> source,
-  ) {
-    final plotWidth = w - noteMargin;
-    final leftEdge = cursor - visibleDurationMs;
+  List<_PitchPoint> _visiblePitchPoints(Size size, PitchTimeline timeline) {
+    final first = firstPitchReadingAtOrAfter(history, timeline.startMs);
     final points = <_PitchPoint>[];
-
-    for (final reading in source) {
+    for (var i = first; i < history.length; i++) {
+      final reading = history[i];
+      if (reading.timestampMillis > timeline.endMs) break;
       if (!reading.hasPitch) continue;
-      if (reading.timestampMillis < leftEdge) continue;
-      if (reading.timestampMillis > cursor) continue;
-
-      final age = (cursor - reading.timestampMillis) / visibleDurationMs;
-      final x = noteMargin + plotWidth * (1 - age);
+      final x = timeline.xForTimestamp(
+        reading.timestampMillis,
+        size.width,
+        noteMargin,
+      );
       final midi = _midiValue(reading.frequency);
-      final y = _yForMidi(midi, h);
+      final y = _yForMidi(midi, size.height);
       points.add(_PitchPoint(x, y, reading, midi));
     }
 
     return points;
   }
 
-  Color _segmentColor(double cents) {
-    final absCents = cents.abs();
-    if (absCents <= greenThresholdCents) {
-      // 绿色：音准好
-      return const Color(0xFF4CAF50).withValues(alpha: 0.86);
-    } else if (absCents <= yellowThresholdCents) {
-      // 黄色：轻微偏差
-      return const Color(0xFFFFC107).withValues(alpha: 0.86);
-    } else {
-      // 红色：明显偏差
-      return const Color(0xFFF44336).withValues(alpha: 0.86);
-    }
-  }
+  Color _tuningColor(double cents) => pitchAccuracyColor(cents, (
+    green: greenThresholdCents,
+    orange: yellowThresholdCents,
+  ));
 
   double _midiValue(double frequency) {
     return 69 + 12 * math.log(frequency / referenceA4Hz) / math.ln2;
@@ -572,15 +546,13 @@ class PitchCanvasPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant PitchCanvasPainter oldDelegate) {
     return oldDelegate.history != history ||
-        oldDelegate.cursorTimestamp != cursorTimestamp ||
+        oldDelegate.timeline != timeline ||
+        oldDelegate.playheadMs != playheadMs ||
         oldDelegate.isRunning != isRunning ||
-        oldDelegate.visibleDurationMs != visibleDurationMs ||
         oldDelegate.verticalOffsetSemitones != verticalOffsetSemitones ||
         oldDelegate.scale != scale ||
-        oldDelegate.centerMidi != centerMidi ||
         oldDelegate.hasLoadedRecording != hasLoadedRecording ||
-        oldDelegate.isPlaying != isPlaying ||
-        oldDelegate.playbackPositionMs != playbackPositionMs ||
+        oldDelegate.colors != colors ||
         oldDelegate.minMidi != minMidi ||
         oldDelegate.maxMidi != maxMidi ||
         oldDelegate.referenceA4Hz != referenceA4Hz ||

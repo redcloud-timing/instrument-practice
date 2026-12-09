@@ -8,6 +8,7 @@ import '../controllers/reference_piano_controller.dart';
 import '../models/pitch_reading.dart';
 import '../models/pitch_trace_recording.dart';
 import '../routes/app_routes.dart';
+import '../utils/app_constants.dart';
 import 'pitch_trace/pitch_canvas.dart';
 import 'pitch_trace/recordings_sheet.dart';
 import 'pitch_trace/recording_report_screen.dart';
@@ -36,7 +37,7 @@ class PitchCanvasColors {
     required this.dotSlightlyOff,
     required this.dotOff,
     required this.dotVeryOff,
-    required this.playbackCursor,
+    required this.playhead,
     required this.pitchLine,
     required this.pitchLineSoft,
     required this.pitchPoint,
@@ -72,7 +73,7 @@ class PitchCanvasColors {
   final Color dotSlightlyOff;
   final Color dotOff;
   final Color dotVeryOff;
-  final Color playbackCursor;
+  final Color playhead;
   final Color pitchLine;
   final Color pitchLineSoft;
   final Color pitchPoint;
@@ -109,7 +110,7 @@ class PitchCanvasColors {
       dotSlightlyOff: Colors.amber,
       dotOff: Colors.orange,
       dotVeryOff: cs.error,
-      playbackCursor: Colors.deepOrangeAccent,
+      playhead: cs.primary,
       pitchLine: cs.primary,
       pitchLineSoft: cs.primary.withValues(alpha: 0.62),
       pitchPoint: cs.primary,
@@ -138,11 +139,10 @@ class PitchTraceScreen extends StatefulWidget {
 }
 
 class _PitchTraceScreenState extends State<PitchTraceScreen> {
-  double _scrollOffsetMs = 0;
-  int? _liveBrowseCursorMs;
+  double? _browseAnchorMs;
   double _verticalOffsetSemitones = 0;
-  bool _autoFollow = true;
   int? _recordingStartMs;
+  String? _loadedRecordingPath;
   bool _isPinching = false;
   double _pinchStartVisibleDurationMs =
       PitchTraceController.defaultVisibleDurationMs;
@@ -159,9 +159,7 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
   }
 
   void _followLatest() {
-    _scrollOffsetMs = 0;
-    _liveBrowseCursorMs = null;
-    _autoFollow = true;
+    _browseAnchorMs = null;
   }
 
   @override
@@ -172,76 +170,72 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
     final noteMargin = piano.visible
         ? PitchViewport.pianoWidth
         : PitchViewport.noteMargin;
-    final reading = controller.reading;
     final colorScheme = Theme.of(context).colorScheme;
     final canvasColors = PitchCanvasColors.fromColorScheme(colorScheme);
 
-    final hasLoadedRecording = controller.loadedRecordingHistory.isNotEmpty;
-    final displayHistory = hasLoadedRecording
+    final loadedPath = controller.loadedRecordingPath;
+    final hasLoadedRecording = loadedPath != null;
+    final history = hasLoadedRecording
         ? controller.loadedRecordingHistory
         : controller.history;
-    final history = displayHistory;
-
-    int? latestTs;
-    if (history.isNotEmpty) {
-      latestTs = history.last.timestampMillis;
-    } else if (reading != null && reading.hasPitch) {
-      latestTs = reading.timestampMillis;
-    }
-
-    if (controller.isRunning) {
-      if (_recordingStartMs == null) _followLatest();
-      _recordingStartMs ??= DateTime.now().millisecondsSinceEpoch;
-    } else if (!hasLoadedRecording) {
-      _recordingStartMs = null;
-    }
-
-    if (!controller.isPaused &&
-        !controller.isRecordingPaused &&
-        (_autoFollow || controller.isPlaying)) {
+    final recordingStart = controller.recordingStartTimestampMs;
+    if (_recordingStartMs != recordingStart ||
+        _loadedRecordingPath != loadedPath ||
+        (controller.isPlaying && !controller.isPaused)) {
       _followLatest();
+      _recordingStartMs = recordingStart;
+      _loadedRecordingPath = loadedPath;
     }
 
-    int? playbackCursorTs;
-    if (controller.isPlaying && hasLoadedRecording && history.isNotEmpty) {
-      playbackCursorTs =
-          history.first.timestampMillis + controller.playbackPositionMs;
-    }
-
-    final baseCursorMs = playbackCursorTs ?? latestTs;
-    final recordingLive = controller.isRunning && !controller.isRecordingPaused;
-    if (recordingLive &&
-        baseCursorMs != null &&
-        _liveBrowseCursorMs != null &&
-        history.isNotEmpty) {
-      final oldest =
-          (history.first.timestampMillis + controller.visibleDurationMs)
-              .round()
-              .clamp(history.first.timestampMillis, baseCursorMs);
-      _liveBrowseCursorMs = _liveBrowseCursorMs!.clamp(oldest, baseCursorMs);
-      _scrollOffsetMs = (baseCursorMs - _liveBrowseCursorMs!).toDouble();
-    }
-    final cursorTs = baseCursorMs != null
-        ? baseCursorMs - _scrollOffsetMs.toInt()
+    final timelineStart = hasLoadedRecording
+        ? controller.loadedRecordingStartMs
+        : recordingStart;
+    final liveEnd = controller.recordingTimestampMs;
+    final historyEnd = history.isEmpty ? null : history.last.timestampMillis;
+    final timelineEnd = hasLoadedRecording
+        ? controller.playbackDurationMs > 0
+              ? controller.loadedRecordingStartMs +
+                    controller.playbackDurationMs
+              : historyEnd ?? timelineStart
+        : liveEnd ?? historyEnd;
+    final playheadMs = controller.hasPlaybackPosition
+        ? controller.loadedRecordingStartMs + controller.playbackPositionMs
+        : controller.isRunning
+        ? liveEnd
         : null;
+    final followAnchor = playheadMs ?? timelineEnd;
+    final browseStart = timelineStart == null || timelineEnd == null
+        ? null
+        : hasLoadedRecording
+        ? timelineStart
+        : math.max(timelineStart, timelineEnd - AppConstants.historyWindowMs);
+
+    if (_browseAnchorMs != null && browseStart != null && timelineEnd != null) {
+      _browseAnchorMs = _browseAnchorMs!
+          .clamp(browseStart, timelineEnd)
+          .toDouble();
+    }
+    final anchor = _browseAnchorMs?.round() ?? followAnchor;
+    final visibleDurationMs = controller.visibleDurationMs;
+    final timeline = anchor == null
+        ? null
+        : PitchTimeline(
+            anchorMs: anchor,
+            durationMs: visibleDurationMs.toInt(),
+          );
     final currentPitchReading = _currentPitchReading(
       controller,
       history,
-      cursorTs,
+      hasLoadedRecording ? playheadMs ?? anchor : anchor,
     );
     final hasCurrentPitch = currentPitchReading?.hasPitch ?? false;
 
-    int? recordingStartForAxis = _recordingStartMs;
-    if (hasLoadedRecording && history.isNotEmpty) {
-      recordingStartForAxis = history.first.timestampMillis;
-    }
     final highlightedMidi = hasCurrentPitch
         ? currentPitchReading!.midiNumberFor(controller.referenceA4Hz)
         : null;
 
     final hasLatestRecording = controller.latestRecordingPath != null;
     final recordings = controller.recordings;
-    final visibleDurationMs = controller.visibleDurationMs;
     final midiSpan = controller.midiSpan;
 
     return SafeArea(
@@ -269,7 +263,6 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
                   maxMidi: effectiveMaxMidi + _verticalOffsetSemitones,
                 );
                 final semitonesPerPixel = midiSpan / canvasH;
-                final historyNotEmpty = history.isNotEmpty;
 
                 return Stack(
                   children: [
@@ -283,14 +276,11 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
                       },
                       behavior: HitTestBehavior.opaque,
                       onScaleUpdate: (details) {
-                        if ((!historyNotEmpty &&
-                                !piano.visible &&
-                                !controller.isRunning) ||
+                        if ((timeline == null && !piano.visible) ||
                             (controller.isPlaying && !controller.isPaused)) {
                           return;
                         }
                         setState(() {
-                          if (historyNotEmpty) _autoFollow = false;
                           if (details.pointerCount >= 2) {
                             if (!_isPinching) {
                               _beginPinchZoom(controller);
@@ -330,27 +320,20 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
                                 );
                           } else {
                             _isPinching = false;
-                            // Single finger pan
-                            final effectivePixelsPerMs =
-                                (canvasW - noteMargin) / visibleDurationMs;
-                            _scrollOffsetMs +=
-                                details.focalPointDelta.dx /
-                                effectivePixelsPerMs;
-                            final isFrozen =
-                                controller.isPaused ||
-                                controller.isRecordingPaused;
-                            _scrollOffsetMs = _scrollOffsetMs.clamp(
-                              _minScrollMs(history, baseCursorMs, isFrozen),
-                              _maxScrollMs(
-                                history,
-                                baseCursorMs,
-                                isFrozen,
-                                visibleDurationMs,
-                              ),
-                            );
-                            if (recordingLive && baseCursorMs != null) {
-                              _liveBrowseCursorMs =
-                                  baseCursorMs - _scrollOffsetMs.round();
+                            final dx = details.focalPointDelta.dx;
+                            final plotWidth = canvasW - noteMargin;
+                            if (dx != 0 &&
+                                plotWidth > 0 &&
+                                followAnchor != null &&
+                                browseStart != null &&
+                                timelineEnd != null) {
+                              final current = _browseAnchorMs ?? followAnchor;
+                              final next =
+                                  (current - dx * visibleDurationMs / plotWidth)
+                                      .clamp(browseStart, timelineEnd);
+                              _browseAnchorMs = (next - followAnchor).abs() < 1
+                                  ? null
+                                  : next.toDouble();
                             }
                             _verticalOffsetSemitones +=
                                 details.focalPointDelta.dy * semitonesPerPixel;
@@ -364,25 +347,16 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
                       },
                       onScaleEnd: (details) {
                         _isPinching = false;
-                        if (_scrollOffsetMs.abs() < 1) {
-                          setState(_followLatest);
-                        }
                       },
                       child: CustomPaint(
                         painter: PitchCanvasPainter(
                           history: history,
-                          cursorTimestamp: cursorTs,
-                          visibleDurationMs: visibleDurationMs.toInt(),
+                          timeline: timeline,
+                          playheadMs: playheadMs,
                           verticalOffsetSemitones: _verticalOffsetSemitones,
                           isRunning: controller.isRunning,
                           scale: controller.scale,
-                          centerMidi: controller.centerMidi,
                           hasLoadedRecording: hasLoadedRecording,
-                          isPlaying: controller.isPlaying,
-                          playbackPositionMs: controller.playbackPositionMs,
-                          recordingFirstMs: history.isNotEmpty
-                              ? history.first.timestampMillis
-                              : null,
                           colors: canvasColors,
                           minMidi: effectiveMinMidi,
                           maxMidi: effectiveMaxMidi,
@@ -396,9 +370,7 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
                         size: Size.infinite,
                       ),
                     ),
-                    if (!_autoFollow &&
-                        historyNotEmpty &&
-                        !controller.isPlaying)
+                    if (_browseAnchorMs != null && !controller.isPlaying)
                       Positioned(
                         right: 12,
                         bottom: 12,
@@ -420,30 +392,6 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
                               _verticalOffsetSemitones = 0;
                             });
                           },
-                        ),
-                      ),
-                    if (hasLoadedRecording && history.isEmpty)
-                      Center(
-                        child: Text(
-                          '该录音没有音高数据',
-                          style: TextStyle(
-                            color: colorScheme.outline,
-                            fontSize: 15,
-                          ),
-                        ),
-                      ),
-                    if (controller.isPlaying &&
-                        hasLoadedRecording &&
-                        history.isNotEmpty)
-                      IgnorePointer(
-                        ignoring: controller.isPaused,
-                        child: PlaybackPositionLine(
-                          playbackPositionMs: controller.playbackPositionMs,
-                          recordingFirstMs: history.first.timestampMillis,
-                          cursorTimestamp: cursorTs!,
-                          visibleDurationMs: visibleDurationMs.toInt(),
-                          colors: canvasColors,
-                          noteMargin: noteMargin,
                         ),
                       ),
                     if (piano.visible)
@@ -482,12 +430,10 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
             ),
           ),
           TimeAxis(
-            cursorTimestamp: cursorTs,
-            visibleDurationMs: visibleDurationMs.toInt(),
-            scrollOffsetMs: _scrollOffsetMs,
-            autoFollow: _autoFollow,
-            historyNotEmpty: history.isNotEmpty,
-            recordingStartMs: recordingStartForAxis,
+            timeline: timeline,
+            recordingStartMs: timelineStart,
+            recordingEndMs: timelineEnd,
+            playheadMs: playheadMs,
             colors: canvasColors,
             noteMargin: noteMargin,
           ),
@@ -534,7 +480,6 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
                   child: _buildRecordingArea(
                     controller,
                     hasLatestRecording,
-                    hasLoadedRecording,
                     recordings,
                   ),
                 ),
@@ -570,25 +515,21 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
   Widget _buildRecordingArea(
     PitchTraceController controller,
     bool hasLatestRecording,
-    bool hasLoadedRecording,
     List<PitchTraceRecording> recordings,
   ) {
     if (controller.isPlaying && !controller.isRunning) {
-      final totalMs =
-          hasLoadedRecording && controller.loadedRecordingHistory.isNotEmpty
-          ? controller.loadedRecordingHistory.last.timestampMillis -
-                controller.loadedRecordingHistory.first.timestampMillis
-          : 0;
       return RecordingPlaybackBar(
         name: controller.playingName ?? '录音',
         isPaused: controller.isPaused,
         positionMs: controller.playbackPositionMs,
-        totalMs: totalMs,
-        hasPitchData: hasLoadedRecording,
+        totalMs: controller.playbackDurationMs,
         onPause: () => controller.pausePlayingRecording(),
         onResume: () => controller.resumePlayingRecording(),
         onStop: () => controller.stopPlayback(),
-        onSeek: (v) => controller.seekPlayback(v.round()),
+        onSeek: (v) {
+          setState(_followLatest);
+          controller.seekPlayback(v.round());
+        },
       );
     }
 
@@ -617,9 +558,7 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
       );
     }
 
-    if (!controller.isRunning &&
-        (recordings.isNotEmpty || controller.reports != null) &&
-        !hasLatestRecording) {
+    if (!controller.isRunning && !hasLatestRecording) {
       return OutlinedButton.icon(
         onPressed: () => _showRecordingsList(context),
         icon: const Icon(Icons.library_music_outlined, size: 16),
@@ -632,34 +571,6 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
     }
 
     return const SizedBox.shrink();
-  }
-
-  double _maxScrollMs(
-    List<PitchReading> history,
-    int? baseCursorMs,
-    bool isPaused,
-    double visibleDurationMs,
-  ) {
-    if (history.length < 2) return 0;
-    if (isPaused && baseCursorMs != null) {
-      return (baseCursorMs - history.first.timestampMillis).toDouble();
-    }
-    return (history.last.timestampMillis -
-            history.first.timestampMillis -
-            visibleDurationMs)
-        .toDouble()
-        .clamp(0, double.infinity);
-  }
-
-  double _minScrollMs(
-    List<PitchReading> history,
-    int? baseCursorMs,
-    bool isPaused,
-  ) {
-    if (isPaused && baseCursorMs != null && history.isNotEmpty) {
-      return (baseCursorMs - history.last.timestampMillis).toDouble();
-    }
-    return 0.0;
   }
 
   void _beginPinchZoom(PitchTraceController controller) {
@@ -680,16 +591,17 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
     int? cursorTs,
   ) {
     final liveReading = controller.reading;
-    if (controller.isRunning && !controller.isRecordingPaused && _autoFollow) {
+    if (controller.isRunning && _browseAnchorMs == null) {
       return (liveReading?.hasPitch ?? false) ? liveReading : null;
     }
 
-    if (history.isEmpty) return null;
-    final targetTs = cursorTs ?? history.last.timestampMillis;
-    for (final reading in history.reversed) {
-      if (reading.timestampMillis <= targetTs) return reading;
-    }
-    return history.first;
+    if (history.isEmpty || cursorTs == null) return null;
+    final index = firstPitchReadingAtOrAfter(history, cursorTs + 1) - 1;
+    if (index < 0) return null;
+    final point = history[index];
+    return cursorTs - point.timestampMillis <= maxPitchTraceGapMs
+        ? point
+        : null;
   }
 
   void _openSettings(BuildContext context) {
@@ -797,7 +709,7 @@ class _PitchRulerOverlay extends StatelessWidget {
         : '--Hz';
 
     return SizedBox(
-      height: 82,
+      height: pitchRulerHeight,
       child: DecoratedBox(
         decoration: BoxDecoration(
           gradient: LinearGradient(

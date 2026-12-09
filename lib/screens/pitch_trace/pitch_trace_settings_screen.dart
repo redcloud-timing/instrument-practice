@@ -41,7 +41,7 @@ class _PitchTraceSettingsScreenState extends State<PitchTraceSettingsScreen> {
           ),
           const SizedBox(height: 4),
           Text(
-            '调整轨迹颜色的灵敏度，绿色=音准，黄色=轻微偏差，红色=明显偏差',
+            '调整轨迹颜色的灵敏度，绿色=音准，橙色=轻微偏差，红色=明显偏差',
             style: TextStyle(
               fontSize: 13,
               color: Theme.of(
@@ -468,7 +468,7 @@ class _PitchTraceSettingsScreenState extends State<PitchTraceSettingsScreen> {
             children: [
               const Icon(Icons.palette, size: 16),
               const SizedBox(width: 6),
-              const Text('黄色阈值（轻微偏差）', style: TextStyle(fontSize: 14)),
+              const Text('橙色阈值（轻微偏差）', style: TextStyle(fontSize: 14)),
               const Spacer(),
               Text(
                 '±${controller.yellowThresholdCents.toStringAsFixed(0)}¢',
@@ -489,7 +489,7 @@ class _PitchTraceSettingsScreenState extends State<PitchTraceSettingsScreen> {
           ),
           const SizedBox(height: 4),
           Text(
-            '超过黄色阈值的偏差显示为红色',
+            '超过橙色阈值的偏差显示为红色',
             style: TextStyle(
               fontSize: 12,
               color: Theme.of(
@@ -747,8 +747,8 @@ class _PitchTraceSettingsScreenState extends State<PitchTraceSettingsScreen> {
             SizedBox(height: 8),
             Text(
               '• 绿色（±N¢）：偏差在此范围内视为音准良好，轨迹显示绿色。\n'
-              '• 黄色（±M¢）：偏差超过绿色阈值但未超过黄色阈值，显示黄色。\n'
-              '• 红色：偏差超过黄色阈值，显示红色，提示需要调整。',
+              '• 橙色（±M¢）：偏差超过绿色阈值但未超过橙色阈值，显示橙色。\n'
+              '• 红色：偏差超过橙色阈值，显示红色，提示需要调整。',
             ),
             SizedBox(height: 8),
             Text(
@@ -760,8 +760,8 @@ class _PitchTraceSettingsScreenState extends State<PitchTraceSettingsScreen> {
             ),
             SizedBox(height: 8),
             Text(
-              '绿色阈值范围 1~20¢，黄色阈值范围 5~40¢。'
-              '系统会自动保证黄色阈值大于绿色阈值。',
+              '绿色阈值范围 1~20¢，橙色阈值范围 5~40¢。'
+              '系统会自动保证橙色阈值大于绿色阈值。',
             ),
 
             SizedBox(height: 20),

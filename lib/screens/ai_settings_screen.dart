@@ -3,8 +3,10 @@ import 'package:provider/provider.dart';
 
 import '../controllers/practice_ai_controller.dart';
 import '../models/practice_ai.dart';
+import '../models/practice_ai_reference.dart';
 import '../routes/app_routes.dart';
 import '../services/deepseek_service.dart';
+import 'ai_attachments_screen.dart';
 
 class AiSettingsScreen extends StatefulWidget {
   const AiSettingsScreen({super.key});
@@ -79,6 +81,23 @@ class _AiSettingsScreenState extends State<AiSettingsScreen> {
     }
   }
 
+  Future<void> _editDefaultReferences() async {
+    final ai = context.read<PracticeAiController>();
+    final result = await Navigator.push<AiReferenceScope>(
+      context,
+      MaterialPageRoute(
+        builder: (_) =>
+            AiDefaultReferencesScreen(initial: ai.settings.defaultReferences),
+      ),
+    );
+    if (!mounted || result == null) return;
+    try {
+      await ai.saveDefaultReferences(result);
+    } catch (error) {
+      if (mounted) showAiError(context, error);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final ai = context.watch<PracticeAiController>();
@@ -144,11 +163,17 @@ class _AiSettingsScreenState extends State<AiSettingsScreen> {
             ],
           ),
           const Divider(),
+          ListTile(
+            title: const Text('默认资料'),
+            subtitle: Text(ai.settings.defaultReferences.label),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _editDefaultReferences,
+          ),
           for (final kind in PracticePrompt.values)
             ListTile(
               title: Text('${kind.label}提示词'),
               trailing: const Icon(Icons.chevron_right),
-              onTap: () => openAiPrompt(context, kind),
+              onTap: () => _openAiPrompt(context, kind),
             ),
           const SizedBox(height: 8),
           const Text('对话使用你选的资料。今日记录的「AI」整理会向当前服务发送笔记与当天的录音分析摘要。录音文件保存在本机。'),
@@ -158,7 +183,7 @@ class _AiSettingsScreenState extends State<AiSettingsScreen> {
   }
 }
 
-Future<void> openAiPrompt(BuildContext context, PracticePrompt kind) =>
+Future<void> _openAiPrompt(BuildContext context, PracticePrompt kind) =>
     Navigator.push<void>(
       context,
       MaterialPageRoute(builder: (_) => _AiPromptScreen(kind)),

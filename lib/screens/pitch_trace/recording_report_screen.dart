@@ -7,6 +7,8 @@ import 'package:provider/provider.dart';
 import '../../controllers/pitch_trace_controller.dart';
 import '../../models/recording_report.dart';
 import '../../routes/app_routes.dart';
+import 'pitch_accuracy_colors.dart';
+import 'recording_performance_screen.dart';
 
 class RecordingReportSource {
   const RecordingReportSource.saved(this.id) : path = null;
@@ -294,17 +296,34 @@ class _RecordingReportScreenState extends State<RecordingReportScreen> {
   );
 }
 
-class _ReportGrid extends StatelessWidget {
+class _ReportGrid extends StatefulWidget {
   const _ReportGrid(this.report);
   final RecordingReport report;
 
   @override
+  State<_ReportGrid> createState() => _ReportGridState();
+}
+
+class _ReportGridState extends State<_ReportGrid>
+    with _ReportPlayback<_ReportGrid> {
+  @override
+  String? get audioName => widget.report.summary.audioName;
+
+  @override
   Widget build(BuildContext context) {
+    final report = widget.report;
     final summary = report.summary;
     final notes = report.analysis.notes;
     final theme = Theme.of(context);
     final a4 = summary.settings.referenceA4Hz;
     final coverage = report.analysis.coverageMs;
+    final path = _audioPath;
+    final performance = report.analysis.performanceRanges;
+    final filtersToFlute = report.analysis.filtersToFlute;
+    final performanceDuration = performance.fold(
+      0,
+      (sum, range) => sum + range.endMs - range.startMs,
+    );
     return CustomScrollView(
       slivers: [
         SliverPadding(
@@ -338,7 +357,44 @@ class _ReportGrid extends StatelessWidget {
                       style: theme.textTheme.bodyMedium,
                     ),
                   ),
-                if (report.analysis.timeline.isNotEmpty) ...[
+                if (path != null) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    spacing: 8,
+                    children: [
+                      _listenButton(path, 0, '回听原录音'),
+                      if (performance.isNotEmpty)
+                        _listenButton(
+                          path,
+                          1,
+                          '${filtersToFlute ? '只听长笛' : '去空白回听'} · '
+                          '${_time(performanceDuration, fractional: true)}',
+                          ranges: performance,
+                          fadeEdges: !filtersToFlute,
+                        ),
+                    ],
+                  ),
+                ],
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.graphic_eq),
+                  title: const Text('演奏回放'),
+                  subtitle: const Text('在原录音上选段、微调和循环'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    _stopBeforeNavigation();
+                    Navigator.push<void>(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) =>
+                            RecordingPerformanceScreen(report: report),
+                      ),
+                    );
+                  },
+                ),
+                if (report.analysis.timeline.isNotEmpty &&
+                    (!filtersToFlute || performance.isNotEmpty)) ...[
                   const SizedBox(height: 12),
                   Row(
                     children: [
@@ -359,19 +415,24 @@ class _ReportGrid extends StatelessWidget {
                     contentPadding: EdgeInsets.zero,
                     title: const Text('整段录音时间轴'),
                     subtitle: Text(
-                      [
-                        for (final kind in ReportAudioKind.values)
-                          if (coverage[kind]! > 0)
-                            '${_kindLabel(kind)} ${_time(coverage[kind]!, fractional: true)}',
-                      ].join(' · '),
+                      filtersToFlute
+                          ? '长笛演奏 ${_time(performanceDuration, fractional: true)}'
+                          : [
+                              for (final kind in ReportAudioKind.values)
+                                if (coverage[kind]! > 0)
+                                  '${_kindLabel(kind)} ${_time(coverage[kind]!, fractional: true)}',
+                            ].join(' · '),
                     ),
                     trailing: const Icon(Icons.chevron_right),
-                    onTap: () => Navigator.push<void>(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => _ReportTimelineScreen(report),
-                      ),
-                    ),
+                    onTap: () {
+                      _stopBeforeNavigation();
+                      Navigator.push<void>(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => _ReportTimelineScreen(report),
+                        ),
+                      );
+                    },
                   ),
                 ] else if (report.analysis.algorithmVersion <
                     RecordingReportAnalysis.currentAlgorithmVersion)
@@ -393,7 +454,7 @@ class _ReportGrid extends StatelessWidget {
         if (notes.isEmpty)
           const SliverFillRemaining(
             hasScrollBody: false,
-            child: _ReportMessage('没有检测到足够清晰的持续音。'),
+            child: _ReportMessage('没有检测到清晰的长笛发音。'),
           )
         else
           SliverPadding(
@@ -410,15 +471,18 @@ class _ReportGrid extends StatelessWidget {
                 return _PitchTile(
                   note: note,
                   scaleCents: report.analysis.displayScaleCents,
-                  onTap: () => Navigator.pushNamed(
-                    context,
-                    AppRoutes.reportNote,
-                    arguments: ReportNoteArguments(
-                      summary,
-                      note,
-                      report.analysis.displayScaleCents,
-                    ),
-                  ),
+                  onTap: () {
+                    _stopBeforeNavigation();
+                    Navigator.pushNamed(
+                      context,
+                      AppRoutes.reportNote,
+                      arguments: ReportNoteArguments(
+                        summary,
+                        note,
+                        report.analysis.displayScaleCents,
+                      ),
+                    );
+                  },
                 );
               },
             ),
@@ -483,13 +547,18 @@ class _ReportTimelineScreen extends StatefulWidget {
 }
 
 class _ReportTimelineScreenState extends State<_ReportTimelineScreen>
-    with _ReportExcerptPlayback<_ReportTimelineScreen> {
+    with _ReportPlayback<_ReportTimelineScreen> {
   @override
   String? get audioName => widget.report.summary.audioName;
 
   @override
   Widget build(BuildContext context) {
-    final spans = widget.report.analysis.timeline;
+    final analysis = widget.report.analysis;
+    final spans = analysis.filtersToFlute
+        ? analysis.timeline
+              .where((span) => span.kind == ReportAudioKind.pitched)
+              .toList()
+        : analysis.timeline;
     final path = _audioPath;
     final colors = Theme.of(context).colorScheme;
     String stamp(int ms) =>
@@ -697,7 +766,7 @@ class ReportNoteScreen extends StatefulWidget {
   State<ReportNoteScreen> createState() => _ReportNoteScreenState();
 }
 
-mixin _ReportExcerptPlayback<T extends StatefulWidget> on State<T> {
+mixin _ReportPlayback<T extends StatefulWidget> on State<T> {
   late final PitchTraceController _controller;
   late final StreamSubscription<void> _completed;
   int? _playing;
@@ -716,7 +785,12 @@ mixin _ReportExcerptPlayback<T extends StatefulWidget> on State<T> {
     });
   }
 
-  Future<void> _play(String path, int startMs, int endMs, int index) async {
+  Future<void> _play(
+    String path,
+    int index, {
+    List<ReportPlaybackRange>? ranges,
+    bool fadeEdges = true,
+  }) async {
     if (_requesting) return;
     final stop = _playing == index;
     setState(() {
@@ -725,9 +799,13 @@ mixin _ReportExcerptPlayback<T extends StatefulWidget> on State<T> {
     });
     try {
       if (stop) {
-        await _controller.stopReportExcerpt();
+        await _controller.stopReportAudio();
       } else {
-        await _controller.playReportExcerpt(path, startMs, endMs);
+        await _controller.playReportAudio(
+          path,
+          ranges: ranges,
+          fadeEdges: fadeEdges,
+        );
       }
     } catch (_) {
       if (!mounted) return;
@@ -735,37 +813,55 @@ mixin _ReportExcerptPlayback<T extends StatefulWidget> on State<T> {
       _playing = null;
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(const SnackBar(content: Text('无法回听该片段。')));
+      ).showSnackBar(const SnackBar(content: Text('无法回听这份录音。')));
     } finally {
-      if (mounted) {
-        setState(() => _requesting = false);
-      } else {
-        await _controller.stopReportExcerpt();
-      }
+      if (mounted) setState(() => _requesting = false);
     }
+  }
+
+  void _stopBeforeNavigation() {
+    if (_playing == null) return;
+    setState(() => _playing = null);
+    unawaited(_controller.stopReportAudio());
   }
 
   @override
   void dispose() {
     unawaited(_completed.cancel());
-    if (_playing != null && !_requesting) {
-      unawaited(_controller.stopReportExcerpt());
-    }
+    if (_playing != null) unawaited(_controller.stopReportAudio());
     super.dispose();
   }
+
+  Widget _listenButton(
+    String path,
+    int index,
+    String label, {
+    List<ReportPlaybackRange>? ranges,
+    bool fadeEdges = true,
+  }) => OutlinedButton.icon(
+    onPressed: _requesting
+        ? null
+        : () => _play(path, index, ranges: ranges, fadeEdges: fadeEdges),
+    icon: Icon(_playing == index ? Icons.stop : Icons.play_arrow),
+    label: Text(_playing == index ? '停止回听' : label),
+  );
 
   Widget _playButton(String path, int startMs, int endMs, int index) =>
       IconButton(
         tooltip: _playing == index ? '停止回听' : '回听片段',
         onPressed: _requesting
             ? null
-            : () => _play(path, startMs, endMs, index),
+            : () => _play(
+                path,
+                index,
+                ranges: [(startMs: startMs, endMs: endMs)],
+              ),
         icon: Icon(_playing == index ? Icons.stop : Icons.play_arrow),
       );
 }
 
 class _ReportNoteScreenState extends State<ReportNoteScreen>
-    with _ReportExcerptPlayback<ReportNoteScreen> {
+    with _ReportPlayback<ReportNoteScreen> {
   @override
   String? get audioName => widget.arguments.summary.audioName;
 
@@ -775,6 +871,12 @@ class _ReportNoteScreenState extends State<ReportNoteScreen>
     final note = args.note;
     final path = _audioPath;
     final theme = Theme.of(context);
+    final thresholds = context.select<PitchTraceController, PitchThresholds>(
+      (controller) => (
+        green: controller.greenThresholdCents,
+        orange: controller.yellowThresholdCents,
+      ),
+    );
     return Scaffold(
       appBar: AppBar(title: Text('${reportNoteName(note.midi)} 详细报告')),
       body: SafeArea(
@@ -838,11 +940,15 @@ class _ReportNoteScreenState extends State<ReportNoteScreen>
                           segment,
                           theme.colorScheme,
                           args.scaleCents,
+                          thresholds,
                         ),
                       ),
                     ),
                     const SizedBox(height: 6),
-                    Text(label, style: theme.textTheme.bodySmall),
+                    Text(
+                      '${_time(segment.endMs - segment.startMs, fractional: true)} · $label',
+                      style: theme.textTheme.bodySmall,
+                    ),
                   ],
                 ),
               ),
@@ -855,10 +961,16 @@ class _ReportNoteScreenState extends State<ReportNoteScreen>
 }
 
 class _SegmentPlot extends CustomPainter {
-  const _SegmentPlot(this.segment, this.colors, this.scaleCents);
+  const _SegmentPlot(
+    this.segment,
+    this.colors,
+    this.scaleCents,
+    this.thresholds,
+  );
   final ReportNoteSegment segment;
   final ColorScheme colors;
   final int scaleCents;
+  final PitchThresholds thresholds;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -868,26 +980,26 @@ class _SegmentPlot extends CustomPainter {
       ..strokeWidth = 1;
     canvas.drawLine(Offset(0, y), Offset(size.width, y), baseline);
     final pen = Paint()
-      ..color = colors.primary
       ..strokeWidth = 1.65
       ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
       ..style = PaintingStyle.stroke;
     final duration = (segment.endMs - segment.startMs).clamp(1, 1 << 31);
     for (final run in segment.track) {
-      final path = Path();
+      Offset? previous;
       for (var i = 0; i + 1 < run.length; i += 2) {
         final x = (run[i] / duration).clamp(0.0, 1.0) * size.width;
         final pitch = (run[i + 1] / scaleCents).clamp(-1.0, 1.0);
-        final height = y - pitch * (y - 2);
-        if (i == 0) {
-          path.moveTo(x, height);
-          if (run.length == 2) canvas.drawCircle(Offset(x, height), 1, pen);
-        } else {
-          path.lineTo(x, height);
+        final point = Offset(x, y - pitch * (y - 2));
+        final cents = run[i + 1].toDouble();
+        if (previous != null) {
+          pen.color = pitchAccuracyColor((run[i - 1] + cents) / 2, thresholds);
+          canvas.drawLine(previous, point, pen);
+        } else if (run.length == 2) {
+          pen.color = pitchAccuracyColor(cents, thresholds);
+          canvas.drawCircle(point, 1, pen);
         }
+        previous = point;
       }
-      canvas.drawPath(path, pen);
     }
   }
 
@@ -895,7 +1007,8 @@ class _SegmentPlot extends CustomPainter {
   bool shouldRepaint(_SegmentPlot oldDelegate) =>
       oldDelegate.segment != segment ||
       oldDelegate.colors != colors ||
-      oldDelegate.scaleCents != scaleCents;
+      oldDelegate.scaleCents != scaleCents ||
+      oldDelegate.thresholds != thresholds;
 }
 
 class _ReportMessage extends StatelessWidget {

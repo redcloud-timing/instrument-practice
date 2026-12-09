@@ -1,5 +1,9 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flute_practice/controllers/pitch_trace_controller.dart';
+import 'package:flute_practice/models/pitch_reading.dart';
 
 import '../mocks/mock_database_service.dart';
 import '../mocks/mock_pitch_trace_service.dart';
@@ -64,6 +68,71 @@ void main() {
       await controller.start();
       expect(controller.isRunning, isTrue);
     });
+  });
+
+  test('采样时钟保留静音与完整录音轨迹，回放时沿用原点', () async {
+    final folder = Directory.systemTemp.createTempSync('flute-pitch-clock-');
+    addTearDown(() => folder.deleteSync(recursive: true));
+    final path = '${folder.path}/take.wav';
+    mockPitchService.recordingPath = path;
+    mockPitchService.durationMs = 321000;
+    await controller.start();
+    final origin = controller.recordingStartTimestampMs!;
+
+    Future<void> emit(double hz, int position) async {
+      mockPitchService.emitReading(
+        PitchReading(
+          frequency: hz,
+          amplitude: .1,
+          clarity: .9,
+          timestampMillis: origin + 999999,
+          recordingPositionMs: position,
+          recordedThroughMs: position + 20,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    await emit(0, 1800);
+    expect(controller.recordingTimestampMs, origin + 1820);
+    expect(controller.history, isEmpty);
+    await emit(440, 2100);
+    await controller.pauseRecording();
+    await emit(440, 5000);
+    expect(controller.recordingTimestampMs, origin + 2120);
+    await controller.resumeRecording();
+    await emit(0, 2200);
+    await emit(440, 320000);
+    expect(controller.history.single.timestampMillis, origin + 320000);
+    await controller.stop();
+
+    await controller.playRecording(path);
+    expect(controller.loadedRecordingStartMs, origin);
+    expect(controller.playbackDurationMs, 321000);
+    expect(
+      controller.loadedRecordingHistory.map((point) => point.timestampMillis),
+      [origin + 2100, origin + 320000],
+    );
+    expect(controller.loadedRecordingHistory.last.startsAfterSilence, isTrue);
+
+    // Older tracks store an array of pitches with no audio start timestamp.
+    final olderPath = '${folder.path}/legacy.wav';
+    File('${folder.path}/legacy.json').writeAsStringSync(
+      jsonEncode([
+        {
+          'frequency': 440,
+          'amplitude': .1,
+          'clarity': .9,
+          'timestampMillis': origin,
+        },
+      ]),
+    );
+    await controller.playRecording(olderPath);
+    expect(controller.loadedRecordingStartMs, origin);
+    expect(
+      controller.loadedRecordingHistory.single.startsAfterSilence,
+      isFalse,
+    );
   });
 
   group('频率范围设置', () {

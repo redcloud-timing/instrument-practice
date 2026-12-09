@@ -18,6 +18,21 @@ const noteNames = [
 ];
 
 const defaultReferenceA4Hz = AppConstants.defaultReferenceA4Hz;
+const maxPitchTraceGapMs = 220;
+
+int firstPitchReadingAtOrAfter(List<PitchReading> readings, num timestampMs) {
+  var low = 0;
+  var high = readings.length;
+  while (low < high) {
+    final middle = (low + high) ~/ 2;
+    if (readings[middle].timestampMillis < timestampMs) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return low;
+}
 
 /// 音高读数
 ///
@@ -29,12 +44,18 @@ class PitchReading {
     required this.amplitude,
     required this.clarity,
     required this.timestampMillis,
+    this.recordingPositionMs,
+    this.recordedThroughMs,
+    this.startsAfterSilence = false,
   });
 
   final double frequency;
   final double amplitude;
   final double clarity;
   final int timestampMillis;
+  final int? recordingPositionMs;
+  final int? recordedThroughMs;
+  final bool startsAfterSilence;
 
   bool get hasPitch => frequency > 0;
 
@@ -107,6 +128,9 @@ class PitchReading {
       amplitude: _readDouble(map['amplitude']),
       clarity: _readDouble(map['clarity']),
       timestampMillis: _readInt(map['timestampMillis']),
+      recordingPositionMs: (map['recordingPositionMs'] as num?)?.toInt(),
+      recordedThroughMs: (map['recordedThroughMs'] as num?)?.toInt(),
+      startsAfterSilence: map['startsAfterSilence'] == true,
     );
   }
 

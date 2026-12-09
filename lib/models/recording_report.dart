@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'pitch_reading.dart';
 
 /// Practice context is stored separately from the title the user gives a take.
@@ -27,7 +29,7 @@ class ReportPracticeContext {
 }
 
 class ReportAnalysisSettings {
-  static const reportMinHz = 65.0;
+  static const reportMinHz = 125.0;
   static const reportMaxHz = 4200.0;
 
   const ReportAnalysisSettings({
@@ -112,7 +114,11 @@ class RecordingReport {
 }
 
 class RecordingReportAnalysis {
-  static const currentAlgorithmVersion = 2;
+  static const currentAlgorithmVersion = 5;
+
+  static const _phraseGapMs = 5000;
+  static const _phraseLeadMs = 300;
+  static const _phraseTailMs = 450;
 
   const RecordingReportAnalysis({
     required this.durationMs,
@@ -127,6 +133,53 @@ class RecordingReportAnalysis {
   final int algorithmVersion;
   final int displayScaleCents;
   final List<ReportAudioSpan> timeline;
+
+  bool get filtersToFlute => algorithmVersion >= 4;
+
+  List<ReportPlaybackRange> get performanceRanges {
+    if (algorithmVersion < 3) return const [];
+    if (filtersToFlute) return _phraseRanges();
+    final ranges = <ReportPlaybackRange>[];
+    for (final span in timeline) {
+      if (span.kind == ReportAudioKind.quiet) continue;
+      if (ranges.isNotEmpty && ranges.last.endMs == span.startMs) {
+        ranges[ranges.length - 1] = (
+          startMs: ranges.last.startMs,
+          endMs: span.endMs,
+        );
+      } else {
+        ranges.add((startMs: span.startMs, endMs: span.endMs));
+      }
+    }
+    return ranges;
+  }
+
+  List<ReportPlaybackRange> _phraseRanges() {
+    final ranges = <ReportPlaybackRange>[];
+    int? start;
+    var end = 0;
+
+    void closePhrase(int firstNoteMs) {
+      ranges.add((
+        startMs: math.max(0, firstNoteMs - _phraseLeadMs),
+        endMs: math.min(durationMs, end + _phraseTailMs),
+      ));
+    }
+
+    for (final span in timeline) {
+      if (span.kind != ReportAudioKind.pitched || span.startMs >= span.endMs) {
+        continue;
+      }
+      if (start != null && span.startMs - end >= _phraseGapMs) {
+        closePhrase(start);
+        start = null;
+      }
+      start ??= span.startMs;
+      end = span.endMs;
+    }
+    if (start != null) closePhrase(start);
+    return ranges;
+  }
 
   Map<ReportAudioKind, int> get coverageMs {
     final totals = {for (final kind in ReportAudioKind.values) kind: 0};
@@ -159,6 +212,8 @@ class RecordingReportAnalysis {
         ],
       );
 }
+
+typedef ReportPlaybackRange = ({int startMs, int endMs});
 
 enum ReportAudioKind { pitched, unclear, quiet }
 

@@ -35,9 +35,12 @@ class AppRouter {
           settings: settings,
         );
       case AppRoutes.practicePlan:
+        final selected = settings.arguments;
         return MaterialPageRoute(
-          builder: (_) =>
-              PracticePlanScreen(showTomorrow: settings.arguments == true),
+          builder: (_) => PracticePlanScreen(
+            showTomorrow: selected == true,
+            date: selected is DateTime ? selected : null,
+          ),
           settings: settings,
         );
       case AppRoutes.practiceProject:
@@ -102,9 +105,9 @@ class AppRouter {
       case AppRoutes.textEdit:
         final arguments = settings.arguments;
         if (arguments is! TextEditRouteArguments) {
-          return _invalidArguments(settings);
+          return _invalidArguments<String>(settings);
         }
-        return MaterialPageRoute(
+        return MaterialPageRoute<String>(
           builder: (_) => TextEditScreen(
             title: arguments.title,
             initialText: arguments.initialText,
@@ -133,8 +136,8 @@ class AppRouter {
     }
   }
 
-  static Route<dynamic> _invalidArguments(RouteSettings settings) {
-    return MaterialPageRoute(
+  static Route<T> _invalidArguments<T>(RouteSettings settings) {
+    return MaterialPageRoute<T>(
       builder: (_) =>
           const Scaffold(body: Center(child: Text('页面参数无效，请返回后重试。'))),
       settings: settings,

@@ -11,6 +11,7 @@ import 'package:provider/provider.dart';
 import 'package:flute_practice/controllers/library_controller.dart';
 import 'package:flute_practice/controllers/metronome_controller.dart';
 import 'package:flute_practice/controllers/pitch_trace_controller.dart';
+import 'package:flute_practice/controllers/practice_ai_controller.dart';
 import 'package:flute_practice/controllers/practice_controller.dart';
 import 'package:flute_practice/controllers/reference_piano_controller.dart';
 import 'package:flute_practice/controllers/theme_controller.dart';
@@ -148,6 +149,7 @@ void main() {
           final sound = MockMetronomeSoundService();
           final documents = MockDocumentLibraryService();
           final pitchService = MockPitchTraceService();
+          final ai = PracticeAiController(database);
           final practice = PracticeController(database);
           final metronome = MetronomeController(database, sound);
           final library = LibraryController(database, documents);
@@ -190,6 +192,7 @@ void main() {
             MultiProvider(
               providers: [
                 Provider<DatabaseService>.value(value: database),
+                ChangeNotifierProvider.value(value: ai),
                 ChangeNotifierProvider.value(value: practice),
                 ChangeNotifierProvider.value(value: metronome),
                 ChangeNotifierProvider.value(value: library),
@@ -256,8 +259,15 @@ void main() {
               'shell-${['home', 'metronome', 'library', 'pitch'][index]}-${brightness.name}$suffix',
             );
           }
+          await tester.tap(find.byTooltip('AI'));
+          await tester.pumpAndSettle();
+          expect(find.byTooltip('AI 设置'), findsOneWidget);
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
           await tester.tap(find.byTooltip('更多'));
           await tester.pumpAndSettle();
+          expect(find.text('练习清单'), findsNothing);
+          expect(find.text('AI 设置'), findsNothing);
           expect(find.text('外观设置'), findsOneWidget);
           await tester.tap(find.text('图片显现'));
           await tester.pumpAndSettle();
@@ -273,6 +283,7 @@ void main() {
           expect(sound.playCount, 0);
           expect(pitchService.isStarted, isFalse);
           await tester.pumpWidget(const SizedBox.shrink());
+          ai.dispose();
           practice.dispose();
           metronome.dispose();
           library.dispose();

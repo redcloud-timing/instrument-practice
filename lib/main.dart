@@ -47,8 +47,7 @@ Future<void> main() async {
         ChangeNotifierProvider(
           create: (_) =>
               MetronomeController(databaseService, MetronomeSoundService())
-                ..init()
-                ..attachLifecycleObserver(),
+                ..init(),
         ),
         ChangeNotifierProvider(
           create: (_) =>
@@ -56,16 +55,13 @@ Future<void> main() async {
                 ..init(),
         ),
         ChangeNotifierProvider(
-          create: (_) =>
-              PitchTraceController(
-                  databaseService,
-                  PitchTraceService(),
-                  reports: RecordingReportService(
-                    RecordingReportStore(databaseService),
-                  ),
-                )
-                ..init()
-                ..attachLifecycleObserver(),
+          create: (_) => PitchTraceController(
+            databaseService,
+            PitchTraceService(),
+            reports: RecordingReportService(
+              RecordingReportStore(databaseService),
+            ),
+          )..init(),
         ),
         ChangeNotifierProvider(
           create: (_) =>
@@ -192,7 +188,15 @@ class _MainShellState extends State<MainShell> {
                 if (hasAi)
                   IconButton(
                     tooltip: 'AI',
-                    icon: const Icon(Icons.auto_awesome_outlined),
+                    icon: ExcludeSemantics(
+                      child: Text(
+                        'AI',
+                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                          fontWeight: FontWeight.w500,
+                          color: Theme.of(context).colorScheme.onSurface,
+                        ),
+                      ),
+                    ),
                     onPressed: () =>
                         Navigator.pushNamed(context, AppRoutes.aiAssistant),
                   ),
@@ -219,34 +223,10 @@ class _MainShellState extends State<MainShell> {
                       case 'image_style':
                         _showImageRevealSettings();
                         break;
-                      case 'ai_settings':
-                        Navigator.pushNamed(context, AppRoutes.aiSettings);
-                        break;
-                      case 'practice_plan':
-                        Navigator.pushNamed(context, AppRoutes.practicePlan);
-                        break;
                     }
                   },
                   itemBuilder: (context) {
                     return [
-                      if (hasAi) ...const [
-                        PopupMenuItem(
-                          value: 'practice_plan',
-                          child: ListTile(
-                            leading: Icon(Icons.checklist),
-                            title: Text('练习清单'),
-                            contentPadding: EdgeInsets.zero,
-                          ),
-                        ),
-                        PopupMenuItem(
-                          value: 'ai_settings',
-                          child: ListTile(
-                            leading: Icon(Icons.settings_outlined),
-                            title: Text('AI 设置'),
-                            contentPadding: EdgeInsets.zero,
-                          ),
-                        ),
-                      ],
                       const PopupMenuItem(
                         value: 'image',
                         child: ListTile(

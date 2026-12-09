@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:table_calendar/table_calendar.dart';
 
 import '../controllers/pitch_trace_controller.dart';
 import '../controllers/practice_ai_controller.dart';
@@ -11,16 +12,23 @@ import '../services/deepseek_service.dart';
 import '../utils/app_date_utils.dart';
 import 'ai_settings_screen.dart';
 import 'pitch_trace/recording_report_screen.dart';
-import 'practice_checklist_editor.dart';
+import 'practice_project_editor.dart';
 
 typedef PracticeProjectPage = ({DateTime date, String id});
 
 class PracticePlanScreen extends StatelessWidget {
-  const PracticePlanScreen({super.key, this.showTomorrow = false});
+  const PracticePlanScreen({super.key, this.showTomorrow = false, this.date});
   final bool showTomorrow;
+  final DateTime? date;
 
   @override
   Widget build(BuildContext context) {
+    if (date case final selected?) {
+      return Scaffold(
+        appBar: AppBar(title: Text(AppDateUtils.dateKey(selected))),
+        body: _PlanDay(date: selected),
+      );
+    }
     final now = DateTime.now();
     return DefaultTabController(
       length: 4,
@@ -28,6 +36,22 @@ class PracticePlanScreen extends StatelessWidget {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('练习清单'),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.calendar_month_outlined),
+              tooltip: '选择安排日期',
+              onPressed: () async {
+                final selected = await choosePracticeDate(context);
+                if (selected != null && context.mounted) {
+                  await Navigator.pushNamed(
+                    context,
+                    AppRoutes.practicePlan,
+                    arguments: selected,
+                  );
+                }
+              },
+            ),
+          ],
           bottom: const TabBar(
             tabs: [
               Tab(text: '今天'),
@@ -42,7 +66,7 @@ class PracticePlanScreen extends StatelessWidget {
             _PlanDay(date: AppDateUtils.dateOnly(now)),
             _PlanDay(date: DateTime(now.year, now.month, now.day + 1)),
             const _PlanHistory(),
-            const SavedChecklistsScreen(),
+            const SavedProjectsScreen(),
           ],
         ),
       ),
@@ -58,110 +82,122 @@ class _PlanHistory extends StatefulWidget {
 }
 
 class _PlanHistoryState extends State<_PlanHistory> {
-  late final _dates = context.read<PracticeAiController>().pastPlanDates();
+  late final _ai = context.read<PracticeAiController>();
+  late Future<List<DateTime>> _dates = _ai.pastPlanDates();
+  final _yesterday = AppDateUtils.dateOnly(
+    DateTime.now().subtract(const Duration(days: 1)),
+  );
+  DateTime? _selectedDay;
+  DateTime? _focusedDay;
 
   @override
-  Widget build(BuildContext context) => FutureBuilder(
-    future: _dates,
-    builder: (context, snapshot) {
-      if (snapshot.hasError) return const Center(child: Text('无法读取清单历史'));
-      final dates = snapshot.data;
-      if (dates == null) {
-        return const Center(child: CircularProgressIndicator());
-      }
-      if (dates.isEmpty) return const Center(child: Text('暂无历史清单'));
-      return ListView.builder(
-        itemCount: dates.length,
-        itemBuilder: (context, index) {
-          final date = dates[index];
-          final label = AppDateUtils.dateKey(date);
-          return ListTile(
-            leading: const Icon(Icons.history),
-            title: Text(label),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.push<void>(
-              context,
-              MaterialPageRoute(
-                builder: (_) => Scaffold(
-                  appBar: AppBar(title: Text(label)),
-                  body: _PlanDay(date: date),
-                ),
-              ),
+  Widget build(BuildContext context) {
+    final ai = context.watch<PracticeAiController>();
+    return FutureBuilder(
+      future: _dates,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return Center(
+            child: TextButton(
+              onPressed: () => setState(() => _dates = _ai.pastPlanDates()),
+              child: const Text('无法读取练习历史，点此重试'),
             ),
           );
-        },
-      );
-    },
-  );
+        }
+        if (snapshot.data case final dates?) {
+          final knownDates = dates.map(AppDateUtils.dateKey).toSet();
+          final selected = _selectedDay ?? dates.firstOrNull ?? _yesterday;
+          return _PlanDay(
+            date: selected,
+            header: TableCalendar<bool>(
+              locale: 'zh_CN',
+              firstDay: DateTime(1900),
+              lastDay: _yesterday,
+              focusedDay: _focusedDay ?? selected,
+              startingDayOfWeek: StartingDayOfWeek.monday,
+              availableCalendarFormats: const {CalendarFormat.month: '月'},
+              headerStyle: const HeaderStyle(
+                titleCentered: true,
+                formatButtonVisible: false,
+              ),
+              calendarStyle: CalendarStyle(
+                markerDecoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.primary,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              selectedDayPredicate: (day) => isSameDay(day, selected),
+              eventLoader: (date) =>
+                  ai.hasPlanOn(date, knownDates) ? const [true] : const [],
+              onDaySelected: (day, focused) => setState(() {
+                _selectedDay = day;
+                _focusedDay = focused;
+              }),
+              onPageChanged: (focused) => _focusedDay = focused,
+            ),
+          );
+        }
+        return const Center(child: CircularProgressIndicator());
+      },
+    );
+  }
 }
 
 class _PlanDay extends StatefulWidget {
-  const _PlanDay({required this.date});
+  const _PlanDay({required this.date, this.header});
   final DateTime date;
+  final Widget? header;
 
   @override
   State<_PlanDay> createState() => _PlanDayState();
 }
 
 class _PlanDayState extends State<_PlanDay> {
-  late final _loading = context.read<PracticeAiController>().loadPlan(
-    widget.date,
-  );
+  late final _ai = context.read<PracticeAiController>();
+  late Future<void> _loading = _ai.loadPlan(widget.date);
+
+  @override
+  void didUpdateWidget(covariant _PlanDay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!isSameDay(oldWidget.date, widget.date)) {
+      _loading = _ai.loadPlan(widget.date);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final projects = context.watch<PracticeAiController>().planFor(widget.date);
     return FutureBuilder(
       future: _loading,
-      builder: (context, snapshot) {
-        if (snapshot.hasError) return const Center(child: Text('无法读取练习清单'));
-        if (snapshot.connectionState != ConnectionState.done) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        return ListView(
-          padding: const EdgeInsets.all(12),
-          children: [
+      builder: (context, snapshot) => ListView(
+        padding: const EdgeInsets.all(12),
+        children: [
+          if (widget.header case final header?) ...[
+            header,
             Padding(
-              padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: () => editChecklistWithAi(
-                      context,
-                      date: widget.date,
-                      checklist: PracticeChecklist(
-                        id: AppDateUtils.dateKey(widget.date),
-                        title: AppDateUtils.dateKey(widget.date),
-                        items: projects,
-                      ),
-                    ),
-                    icon: const Icon(Icons.auto_awesome_outlined),
-                    label: const Text('让 AI 编辑'),
-                  ),
-                  if (projects.isNotEmpty)
-                    OutlinedButton(
-                      onPressed: () => createChecklist(
-                        context,
-                        items: projects,
-                        suggestedTitle: AppDateUtils.dateKey(widget.date),
-                      ),
-                      child: const Text('存为可复用清单'),
-                    ),
-                ],
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: Text(
+                AppDateUtils.dateKey(widget.date),
+                style: Theme.of(context).textTheme.titleMedium,
               ),
             ),
+          ],
+          if (snapshot.hasError)
+            ListTile(
+              title: const Text('无法读取练习安排，点此重试'),
+              onTap: () => setState(() => _loading = _ai.loadPlan(widget.date)),
+            )
+          else if (snapshot.connectionState != ConnectionState.done)
+            const Center(child: CircularProgressIndicator())
+          else ...[
             if (projects.isEmpty) const ListTile(title: Text('当天还没有练习项目')),
             for (final project in projects)
               ListTile(
                 title: Text(project.title),
                 subtitle: Text(
-                  [
-                    if (project.minutes case final minutes?) '$minutes 分钟',
-                    if (project.optional) '可选',
-                    if (project.focus.isNotEmpty) project.focus,
-                  ].join(' · '),
+                  projectSummary(project),
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.pushNamed(
@@ -170,21 +206,19 @@ class _PlanDayState extends State<_PlanDay> {
                   arguments: (date: widget.date, id: project.id),
                 ),
               ),
-            if (projects.length < PracticeProject.maxItems) ...[
-              ListTile(
-                leading: const Icon(Icons.playlist_add),
-                title: const Text('加入已保存清单'),
-                onTap: () => chooseSavedChecklist(context, widget.date),
-              ),
-              ListTile(
-                leading: const Icon(Icons.add),
-                title: const Text('添加项目'),
-                onTap: () => openProjectEditor(context, widget.date),
-              ),
-            ],
+            ListTile(
+              leading: const Icon(Icons.playlist_add),
+              title: const Text('添加已保存项目'),
+              onTap: () => chooseSavedProject(context, widget.date),
+            ),
+            ListTile(
+              leading: const Icon(Icons.add),
+              title: const Text('新建练习项目'),
+              onTap: () => openProjectEditor(context, widget.date),
+            ),
           ],
-        );
-      },
+        ],
+      ),
     );
   }
 }
@@ -294,8 +328,7 @@ class _PracticeProjectScreenState extends State<PracticeProjectScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          if (project.minutes case final minutes?) Text('计划 $minutes 分钟'),
-          if (project.optional) const Text('可选练习'),
+          Text(project.minutes == null ? '未设时长' : '计划 ${project.minutes} 分钟'),
           FutureBuilder(
             future: _savedTime,
             builder: (context, snapshot) {
@@ -311,12 +344,22 @@ class _PracticeProjectScreenState extends State<PracticeProjectScreen> {
                   : const SizedBox.shrink();
             },
           ),
-          if (project.focus.isNotEmpty) ...[
-            const SizedBox(height: 14),
-            Text('练习重点', style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 6),
-            SelectableText(project.focus),
-          ],
+          const SizedBox(height: 14),
+          Text('内容', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 6),
+          SelectableText(project.focus.isEmpty ? '未填写内容' : project.focus),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () => editPracticeProject(
+                context,
+                project: project.copyWith(id: PracticeProject.newId('saved')),
+                onSave: _ai.saveSavedProject,
+              ),
+              icon: const Icon(Icons.bookmark_add_outlined),
+              label: const Text('存为已保存项目'),
+            ),
+          ),
           if (today || active || sameRecording) ...[
             const SizedBox(height: 16),
             Wrap(
@@ -391,9 +434,11 @@ Future<void> openProjectEditor(
   BuildContext context,
   DateTime date, {
   PracticeProject? project,
-}) => editPracticeProject(
-  context,
-  project: project,
-  onSave: (item) =>
-      context.read<PracticeAiController>().saveProject(date, item),
-);
+}) {
+  final ai = context.read<PracticeAiController>();
+  return editPracticeProject(
+    context,
+    project: project,
+    onSave: (item) => ai.saveProject(date, item),
+  );
+}

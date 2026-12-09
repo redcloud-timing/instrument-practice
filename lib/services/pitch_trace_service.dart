@@ -29,6 +29,9 @@ class PitchTraceService {
   /// 播放完成事件流
   Stream<void> get onPlaybackComplete => _playbackCompleteController.stream;
 
+  final _recordingInterrupted = StreamController<String?>.broadcast();
+  Stream<String?> get onRecordingInterrupted => _recordingInterrupted.stream;
+
   Stream<PitchReading>? _readings;
 
   PitchTraceService() {
@@ -38,6 +41,8 @@ class PitchTraceService {
   Future<void> _handleMethodCall(MethodCall call) async {
     if (call.method == 'onPlaybackComplete') {
       _playbackCompleteController.add(null);
+    } else if (call.method == 'onRecordingInterrupted') {
+      _recordingInterrupted.add(call.arguments as String?);
     }
   }
 
@@ -100,6 +105,18 @@ class PitchTraceService {
     }
   }
 
+  Future<({String path, String title})?> importRecording() async {
+    try {
+      final item = await _methodChannel.invokeMapMethod<String, String>(
+        'importRecording',
+      );
+      if (item == null) return null;
+      return (path: item['path']!, title: item['title']!);
+    } on PlatformException catch (error) {
+      throw PitchTraceException(error.message ?? '导入录音失败。');
+    }
+  }
+
   Future<void> deleteRecording(String path) async {
     try {
       await _methodChannel.invokeMethod<void>('deleteRecording', {
@@ -107,6 +124,29 @@ class PitchTraceService {
       });
     } on PlatformException catch (error) {
       throw PitchTraceException(error.message ?? '删除录音失败。');
+    }
+  }
+
+  Future<void> shareRecording(String path, String name) async {
+    try {
+      await _methodChannel.invokeMethod<void>('shareRecording', {
+        'path': path,
+        'name': name,
+      });
+    } on PlatformException catch (error) {
+      throw PitchTraceException(error.message ?? '分享录音失败。');
+    }
+  }
+
+  Future<bool> saveRecordingAs(String path, String name) async {
+    try {
+      return await _methodChannel.invokeMethod<bool>('saveRecordingAs', {
+            'path': path,
+            'name': name,
+          }) ??
+          false;
+    } on PlatformException catch (error) {
+      throw PitchTraceException(error.message ?? '另存录音失败。');
     }
   }
 
@@ -159,6 +199,14 @@ class PitchTraceService {
     }
   }
 
+  Future<int?> playbackPosition() async {
+    try {
+      return await _methodChannel.invokeMethod<int>('playbackPosition');
+    } on PlatformException catch (error) {
+      throw PitchTraceException(error.message ?? '读取播放位置失败。');
+    }
+  }
+
   Future<void> pauseRecording() async {
     try {
       await _methodChannel.invokeMethod<void>('pauseRecording');
@@ -177,5 +225,6 @@ class PitchTraceService {
 
   void dispose() {
     _playbackCompleteController.close();
+    _recordingInterrupted.close();
   }
 }

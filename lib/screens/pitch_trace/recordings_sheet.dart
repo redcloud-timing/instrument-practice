@@ -4,9 +4,10 @@ import 'package:provider/provider.dart';
 import '../../controllers/pitch_trace_controller.dart';
 import '../../models/pitch_trace_recording.dart';
 import '../../routes/app_routes.dart';
+import '../../services/pitch_trace_service.dart';
 import 'recording_report_screen.dart';
 
-enum _RecordingAction { report, rename, note, delete }
+enum _RecordingAction { report, share, saveAs, rename, note, delete }
 
 class RecordingsListSheet extends StatefulWidget {
   const RecordingsListSheet({super.key});
@@ -15,6 +16,10 @@ class RecordingsListSheet extends StatefulWidget {
 }
 
 class _RecordingsListSheetState extends State<RecordingsListSheet> {
+  final _selectedPaths = <String>{};
+  bool _selecting = false;
+  bool _deleting = false;
+
   @override
   void initState() {
     super.initState();
@@ -36,28 +41,99 @@ class _RecordingsListSheetState extends State<RecordingsListSheet> {
         return ListView.builder(
           controller: scrollController,
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-          itemCount: 1 + (recordings.isEmpty ? 1 : recordings.length),
+          itemCount: 2 + (recordings.isEmpty ? 1 : recordings.length),
           itemBuilder: (context, index) {
             if (index == 0) {
               return ListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('录音记录'),
-                trailing: hasReports
-                    ? TextButton.icon(
-                        onPressed: () => Navigator.pushNamed(
-                          context,
-                          AppRoutes.recordingReports,
-                        ),
-                        icon: const Icon(Icons.assessment_outlined),
-                        label: const Text('练习报告'),
+                title: Text(
+                  _selecting ? '已选 ${_selectedPaths.length} 条' : '录音记录',
+                ),
+                trailing: _selecting
+                    ? TextButton(
+                        onPressed: _deleting
+                            ? null
+                            : () => _setSelecting(false),
+                        child: const Text('取消'),
                       )
-                    : null,
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (recordings.isNotEmpty)
+                            TextButton(
+                              onPressed: _deleting
+                                  ? null
+                                  : () => _setSelecting(true),
+                              child: const Text('多选'),
+                            ),
+                          if (hasReports)
+                            TextButton(
+                              onPressed: _deleting
+                                  ? null
+                                  : () => Navigator.pushNamed(
+                                      context,
+                                      AppRoutes.recordingReports,
+                                    ),
+                              child: const Text('练习报告'),
+                            ),
+                        ],
+                      ),
+              );
+            }
+            if (index == 1) {
+              if (_selecting) {
+                final allSelected =
+                    recordings.isNotEmpty &&
+                    recordings.every(
+                      (recording) => _selectedPaths.contains(recording.path),
+                    );
+                return Row(
+                  children: [
+                    TextButton(
+                      onPressed: _deleting || recordings.isEmpty
+                          ? null
+                          : () => setState(() {
+                              _selectedPaths.clear();
+                              if (!allSelected) {
+                                _selectedPaths.addAll(
+                                  recordings.map((recording) => recording.path),
+                                );
+                              }
+                            }),
+                      child: Text(allSelected ? '取消全选' : '全选'),
+                    ),
+                    const Spacer(),
+                    FilledButton(
+                      onPressed: _deleting || _selectedPaths.isEmpty
+                          ? null
+                          : () => _deleteRecordings(_selectedPaths.toList()),
+                      child: Text(_deleting ? '正在删除…' : '删除所选'),
+                    ),
+                  ],
+                );
+              }
+              final importing = controller.isImportingRecording;
+              return ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: importing
+                    ? const SizedBox.square(
+                        dimension: 22,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.audio_file_outlined),
+                title: Text(importing ? '正在导入录音…' : '导入录音'),
+                enabled:
+                    !_deleting &&
+                    !importing &&
+                    !controller.isBusy &&
+                    !controller.isRunning,
+                onTap: _importRecording,
               );
             }
             if (recordings.isEmpty) {
               return const ListTile(title: Text('暂无录音'));
             }
-            final rec = recordings[index - 1];
+            final rec = recordings[index - 2];
             final isPlaying =
                 controller.isPlaying && controller.playingPath == rec.path;
             final date = DateTime.fromMillisecondsSinceEpoch(rec.lastModified);
@@ -75,15 +151,26 @@ class _RecordingsListSheetState extends State<RecordingsListSheet> {
 
             return ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: Icon(
-                isPlaying ? Icons.volume_up : Icons.mic,
-                color: isPlaying
-                    ? Theme.of(context).colorScheme.primary
-                    : Theme.of(
-                        context,
-                      ).colorScheme.error.withValues(alpha: 0.7),
-                size: 22,
-              ),
+              enabled: !_deleting,
+              selected: _selecting && _selectedPaths.contains(rec.path),
+              onTap: _selecting ? () => _toggleSelected(rec.path) : null,
+              leading: _selecting
+                  ? Checkbox(
+                      value: _selectedPaths.contains(rec.path),
+                      onChanged: _deleting
+                          ? null
+                          : (_) => _toggleSelected(rec.path),
+                      semanticLabel: title,
+                    )
+                  : Icon(
+                      isPlaying ? Icons.volume_up : Icons.mic,
+                      color: isPlaying
+                          ? Theme.of(context).colorScheme.primary
+                          : Theme.of(
+                              context,
+                            ).colorScheme.error.withValues(alpha: 0.7),
+                      size: 22,
+                    ),
               title: Text(
                 title,
                 style: Theme.of(context).textTheme.bodyMedium,
@@ -95,87 +182,113 @@ class _RecordingsListSheetState extends State<RecordingsListSheet> {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    onPressed: () {
-                      if (isPlaying) {
-                        controller.stopPlayback();
-                      } else {
-                        controller.playRecording(rec.path);
-                      }
-                    },
-                    icon: Icon(
-                      isPlaying ? Icons.stop : Icons.play_arrow,
-                      size: 20,
-                    ),
-                    style: IconButton.styleFrom(
-                      minimumSize: const Size(36, 36),
-                      padding: EdgeInsets.zero,
-                    ),
-                  ),
-                  PopupMenuButton<_RecordingAction>(
-                    tooltip: '更多操作',
-                    icon: const Icon(Icons.more_vert, size: 20),
-                    onSelected: (action) {
-                      switch (action) {
-                        case _RecordingAction.report:
-                          Navigator.pushNamed(
-                            context,
-                            AppRoutes.recordingReport,
-                            arguments: RecordingReportSource.audio(rec.path),
-                          );
-                          break;
-                        case _RecordingAction.rename:
-                          _renameRecording(context, rec);
-                          break;
-                        case _RecordingAction.note:
-                          _editRecordingNote(context, rec);
-                          break;
-                        case _RecordingAction.delete:
-                          _deleteRecording(context, rec);
-                          break;
-                      }
-                    },
-                    itemBuilder: (context) => [
-                      if (hasReports)
-                        const PopupMenuItem(
-                          value: _RecordingAction.report,
-                          child: ListTile(
-                            leading: Icon(Icons.assessment_outlined),
-                            title: Text('查看报告'),
-                            contentPadding: EdgeInsets.zero,
+              trailing: _selecting
+                  ? null
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          onPressed: () {
+                            if (isPlaying) {
+                              controller.stopPlayback();
+                            } else {
+                              controller.playRecording(rec.path);
+                            }
+                          },
+                          icon: Icon(
+                            isPlaying ? Icons.stop : Icons.play_arrow,
+                            size: 20,
+                          ),
+                          style: IconButton.styleFrom(
+                            minimumSize: const Size(36, 36),
+                            padding: EdgeInsets.zero,
                           ),
                         ),
-                      const PopupMenuItem(
-                        value: _RecordingAction.rename,
-                        child: ListTile(
-                          leading: Icon(Icons.drive_file_rename_outline),
-                          title: Text('重命名'),
-                          contentPadding: EdgeInsets.zero,
+                        PopupMenuButton<_RecordingAction>(
+                          tooltip: '更多操作',
+                          icon: const Icon(Icons.more_vert, size: 20),
+                          onSelected: (action) {
+                            switch (action) {
+                              case _RecordingAction.report:
+                                Navigator.pushNamed(
+                                  context,
+                                  AppRoutes.recordingReport,
+                                  arguments: RecordingReportSource.audio(
+                                    rec.path,
+                                  ),
+                                );
+                                break;
+                              case _RecordingAction.share:
+                                _exportRecording(rec.path, title, share: true);
+                                break;
+                              case _RecordingAction.saveAs:
+                                _exportRecording(rec.path, title, share: false);
+                                break;
+                              case _RecordingAction.rename:
+                                _renameRecording(context, rec);
+                                break;
+                              case _RecordingAction.note:
+                                _editRecordingNote(context, rec);
+                                break;
+                              case _RecordingAction.delete:
+                                _deleteRecordings([rec.path]);
+                                break;
+                            }
+                          },
+                          itemBuilder: (context) => [
+                            if (hasReports)
+                              const PopupMenuItem(
+                                value: _RecordingAction.report,
+                                child: ListTile(
+                                  leading: Icon(Icons.assessment_outlined),
+                                  title: Text('查看报告'),
+                                  contentPadding: EdgeInsets.zero,
+                                ),
+                              ),
+                            const PopupMenuItem(
+                              value: _RecordingAction.share,
+                              child: ListTile(
+                                leading: Icon(Icons.share_outlined),
+                                title: Text('分享'),
+                                contentPadding: EdgeInsets.zero,
+                              ),
+                            ),
+                            const PopupMenuItem(
+                              value: _RecordingAction.saveAs,
+                              child: ListTile(
+                                leading: Icon(Icons.save_alt),
+                                title: Text('另存为'),
+                                contentPadding: EdgeInsets.zero,
+                              ),
+                            ),
+                            const PopupMenuItem(
+                              value: _RecordingAction.rename,
+                              child: ListTile(
+                                leading: Icon(Icons.drive_file_rename_outline),
+                                title: Text('重命名'),
+                                contentPadding: EdgeInsets.zero,
+                              ),
+                            ),
+                            const PopupMenuItem(
+                              value: _RecordingAction.note,
+                              child: ListTile(
+                                leading: Icon(Icons.sticky_note_2_outlined),
+                                title: Text('备注'),
+                                contentPadding: EdgeInsets.zero,
+                              ),
+                            ),
+                            const PopupMenuItem(
+                              value: _RecordingAction.delete,
+                              child: ListTile(
+                                leading: Icon(Icons.delete_outline),
+                                title: Text('删除'),
+                                contentPadding: EdgeInsets.zero,
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                      const PopupMenuItem(
-                        value: _RecordingAction.note,
-                        child: ListTile(
-                          leading: Icon(Icons.sticky_note_2_outlined),
-                          title: Text('备注'),
-                          contentPadding: EdgeInsets.zero,
-                        ),
-                      ),
-                      const PopupMenuItem(
-                        value: _RecordingAction.delete,
-                        child: ListTile(
-                          leading: Icon(Icons.delete_outline),
-                          title: Text('删除'),
-                          contentPadding: EdgeInsets.zero,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
+                      ],
+                    ),
             );
           },
         );
@@ -183,15 +296,68 @@ class _RecordingsListSheetState extends State<RecordingsListSheet> {
     );
   }
 
-  Future<void> _deleteRecording(
-    BuildContext context,
-    PitchTraceRecording rec,
-  ) async {
+  Future<void> _importRecording() async {
+    final controller = context.read<PitchTraceController>();
+    try {
+      final path = await controller.importRecording();
+      if (path != null && mounted && controller.reports != null) {
+        await Navigator.pushNamed(
+          context,
+          AppRoutes.recordingReport,
+          arguments: RecordingReportSource.audio(path),
+        );
+      }
+    } on PitchTraceException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    }
+  }
+
+  Future<void> _exportRecording(
+    String path,
+    String name, {
+    required bool share,
+  }) async {
+    final controller = context.read<PitchTraceController>();
+    try {
+      if (share) {
+        await controller.shareRecording(path, name);
+      } else if (await controller.saveRecordingAs(path, name) && mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('录音已另存')));
+      }
+    } on PitchTraceException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
+    }
+  }
+
+  void _setSelecting(bool selecting) {
+    setState(() {
+      _selecting = selecting;
+      _selectedPaths.clear();
+    });
+  }
+
+  void _toggleSelected(String path) {
+    setState(() {
+      if (!_selectedPaths.remove(path)) _selectedPaths.add(path);
+    });
+  }
+
+  Future<void> _deleteRecordings(List<String> paths) async {
+    if (_deleting || paths.isEmpty) return;
     final controller = context.read<PitchTraceController>();
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('删除录音？'),
+        title: Text(paths.length == 1 ? '删除录音？' : '删除这 ${paths.length} 条录音？'),
         content: Text(
           controller.reports == null
               ? '删除后无法回听。'
@@ -209,22 +375,37 @@ class _RecordingsListSheetState extends State<RecordingsListSheet> {
         ],
       ),
     );
-    if (confirmed != true || !context.mounted) return;
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      await controller.deleteRecording(rec.path);
-      if (context.mounted) {
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text(controller.reports == null ? '录音已删除' : '录音已删除，报告已保留'),
-          ),
-        );
-      }
-    } catch (_) {
-      if (context.mounted) {
-        messenger.showSnackBar(const SnackBar(content: Text('删除未完成，请稍后重试。')));
+    if (confirmed != true || !mounted) return;
+    setState(() => _deleting = true);
+    var deleted = 0;
+    for (final path in paths) {
+      try {
+        await controller.deleteRecording(path);
+        if (controller.recordings.any((recording) => recording.path == path)) {
+          continue;
+        }
+        deleted++;
+        if (mounted) setState(() => _selectedPaths.remove(path));
+      } catch (_) {
+        // Keep the unsuccessful recording selected so it can be retried.
       }
     }
+    if (!mounted) return;
+    final failed = paths.length - deleted;
+    setState(() {
+      _deleting = false;
+      if (failed == 0) _selecting = false;
+    });
+    final message = failed == paths.length
+        ? '删除未完成，请稍后重试。'
+        : failed > 0
+        ? '已删除 $deleted 条，$failed 条删除失败。'
+        : paths.length == 1
+        ? (controller.reports == null ? '录音已删除' : '录音已删除，报告已保留')
+        : '已删除 $deleted 条录音${controller.reports == null ? '' : '，报告已保留'}';
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _renameRecording(
@@ -296,7 +477,6 @@ class RecordingPlaybackBar extends StatelessWidget {
     required this.isPaused,
     required this.positionMs,
     required this.totalMs,
-    required this.hasPitchData,
     required this.onPause,
     required this.onResume,
     required this.onStop,
@@ -307,7 +487,6 @@ class RecordingPlaybackBar extends StatelessWidget {
   final bool isPaused;
   final int positionMs;
   final int totalMs;
-  final bool hasPitchData;
   final VoidCallback onPause;
   final VoidCallback onResume;
   final VoidCallback onStop;
@@ -319,7 +498,7 @@ class RecordingPlaybackBar extends StatelessWidget {
     final totalSec = totalMs ~/ 1000;
     final posStr =
         '${posSec ~/ 60}:${(posSec % 60).toString().padLeft(2, '0')}';
-    final totalStr = hasPitchData
+    final totalStr = totalMs > 0
         ? '${totalSec ~/ 60}:${(totalSec % 60).toString().padLeft(2, '0')}'
         : '--:--';
     final sliderMax = totalMs > 0 ? totalMs.toDouble() : 1.0;
@@ -413,7 +592,7 @@ class RecordingPlaybackBar extends StatelessWidget {
               child: Slider(
                 value: positionMs.toDouble().clamp(0.0, sliderMax),
                 max: sliderMax,
-                onChanged: onSeek,
+                onChanged: totalMs > 0 ? onSeek : null,
               ),
             ),
           ],

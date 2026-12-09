@@ -14,7 +14,7 @@ import '../routes/app_routes.dart';
 import '../services/document_library_service.dart';
 import '../utils/app_date_utils.dart';
 import 'ai_settings_screen.dart';
-import 'practice_checklist_editor.dart';
+import 'practice_project_editor.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -111,6 +111,9 @@ class _HomeScreenState extends State<HomeScreen> {
             isRunning: controller.isTimerRunning,
             activeProject: controller.activeProject,
             projects: projects,
+            openChecklist: ai == null
+                ? null
+                : () => Navigator.pushNamed(context, AppRoutes.practicePlan),
             openProject: (project) => Navigator.pushNamed(
               context,
               AppRoutes.practiceProject,
@@ -118,17 +121,15 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             addProject: ai == null
                 ? null
-                : () => chooseSavedChecklist(
-                    context,
-                    AppDateUtils.dateOnly(today),
-                  ),
+                : () =>
+                      chooseSavedProject(context, AppDateUtils.dateOnly(today)),
             practiceImage: controller.homePracticeImage,
             onTimerPressed: () => _toggleTimer(context),
           ),
           const SizedBox(height: 10),
-          SizedBox(
-            height: 112,
+          IntrinsicHeight(
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(
                   child: _CalendarEntryCard(
@@ -153,7 +154,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           Expanded(
             child: _DailyReadCard(
               text: controller.dailyRead,
@@ -169,11 +170,11 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
     );
-    if (projects.isEmpty) return content;
+    if (ai == null) return content;
     return LayoutBuilder(
       builder: (context, constraints) {
         final minHeight =
-            530.0 +
+            500.0 +
             (MediaQuery.textScalerOf(context).scale(14) - 14).clamp(0, 40) * 3;
         if (constraints.maxHeight >= minHeight) return content;
         return SingleChildScrollView(
@@ -193,6 +194,7 @@ class _PracticeTimerCard extends StatelessWidget {
     required this.onTimerPressed,
     required this.activeProject,
     required this.projects,
+    required this.openChecklist,
     required this.openProject,
     required this.addProject,
   });
@@ -204,6 +206,7 @@ class _PracticeTimerCard extends StatelessWidget {
   final VoidCallback onTimerPressed;
   final PracticeProject? activeProject;
   final List<PracticeProject> projects;
+  final VoidCallback? openChecklist;
   final ValueChanged<PracticeProject> openProject;
   final VoidCallback? addProject;
 
@@ -247,52 +250,59 @@ class _PracticeTimerCard extends StatelessWidget {
                 Expanded(flex: 6, child: _buildImageSection(context)),
               ],
             ),
-            if (projects.isEmpty && addProject != null)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: addProject,
-                  icon: const Icon(Icons.playlist_add),
-                  label: const Text('加入已保存清单'),
-                ),
-              ),
-            if (projects.isNotEmpty) ...[
+            if (openChecklist != null) ...[
               const SizedBox(height: 6),
               Row(
                 children: [
-                  for (final project in projects) ...[
-                    Expanded(
-                      child: OutlinedButton(
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 4),
-                          minimumSize: const Size(0, 44),
-                          side: activeProject?.id == project.id
-                              ? BorderSide(color: colorScheme.primary)
-                              : null,
-                        ),
-                        onPressed: () => openProject(project),
-                        child: Text(
-                          project.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ),
-                    if (project != projects.last ||
-                        projects.length < PracticeProject.maxItems)
-                      const SizedBox(width: 5),
-                  ],
-                  if (projects.length < PracticeProject.maxItems)
-                    Expanded(
-                      child: OutlinedButton(
-                        style: OutlinedButton.styleFrom(
-                          padding: EdgeInsets.zero,
-                          minimumSize: const Size(0, 44),
-                        ),
+                  IconButton.outlined(
+                    tooltip: '练习清单',
+                    icon: const Icon(Icons.checklist),
+                    onPressed: openChecklist,
+                  ),
+                  if (projects.isEmpty)
+                    Flexible(
+                      child: TextButton.icon(
                         onPressed: addProject,
-                        child: const Icon(Icons.add, semanticLabel: '加入已保存清单'),
+                        icon: const Icon(Icons.playlist_add),
+                        label: const Text('添加已保存项目'),
                       ),
                     ),
+                  if (projects.isNotEmpty) ...[
+                    Expanded(
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final visible = projects.length.clamp(1, 3);
+                          final width = (constraints.maxWidth / visible - 5)
+                              .clamp(44.0, 100.0);
+                          return SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                for (final project in projects)
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 5),
+                                    child: SizedBox(
+                                      width: width,
+                                      child: _ProjectButton(
+                                        project: project,
+                                        active: activeProject?.id == project.id,
+                                        onPressed: () => openProject(project),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    IconButton.outlined(
+                      tooltip: '添加已保存项目',
+                      icon: const Icon(Icons.add),
+                      onPressed: addProject,
+                    ),
+                  ],
                 ],
               ),
             ],
@@ -375,6 +385,46 @@ class _PracticeTimerCard extends StatelessWidget {
               practiceSeconds: todayPracticeSeconds,
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ProjectButton extends StatelessWidget {
+  const _ProjectButton({
+    required this.project,
+    required this.active,
+    required this.onPressed,
+  });
+
+  final PracticeProject project;
+  final bool active;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final title = project.title.replaceAll(RegExp(r'[\r\n\u2028\u2029]+'), ' ');
+    final characters = title.characters.take(8);
+    final firstLine = characters.take(4);
+    final secondLine = characters.skip(4);
+    return OutlinedButton(
+      style: OutlinedButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        minimumSize: const Size(0, 44),
+        fixedSize: const Size.fromHeight(44),
+        side: active
+            ? BorderSide(color: Theme.of(context).colorScheme.primary)
+            : null,
+      ),
+      onPressed: onPressed,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          secondLine.isEmpty ? '$firstLine' : '$firstLine\n$secondLine',
+          semanticsLabel: project.title,
+          textAlign: TextAlign.center,
+          maxLines: 2,
         ),
       ),
     );
@@ -611,93 +661,96 @@ class _CalendarEntryCard extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(8),
-        child: SizedBox.expand(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(
-                      Icons.calendar_month_outlined,
-                      size: 18,
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          '练习日历',
-                          style: Theme.of(context).textTheme.labelLarge,
-                        ),
-                      ),
-                    ),
-                    Icon(
-                      Icons.chevron_right,
-                      size: 18,
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ],
-                ),
-                const Spacer(),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Flexible(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          '${today.month}.${today.day}',
-                          style: Theme.of(context).textTheme.headlineSmall
-                              ?.copyWith(
-                                color: colorScheme.onSurface,
-                                fontWeight: FontWeight.w600,
-                              ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 3),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.calendar_month_outlined,
+                    size: 18,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
                       child: Text(
-                        _weekday(today.weekday),
+                        '练习日历',
+                        softWrap: false,
+                        style: Theme.of(context).textTheme.labelLarge,
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    Icons.chevron_right,
+                    size: 18,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 3),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        '${today.month}.${today.day}',
+                        softWrap: false,
+                        style: Theme.of(context).textTheme.headlineSmall
+                            ?.copyWith(
+                              color: colorScheme.onSurface,
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 3),
+                    child: Text(
+                      _weekday(today.weekday),
+                      softWrap: false,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 3),
+              Row(
+                children: [
+                  Expanded(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        '连续 $streakDays 天',
+                        softWrap: false,
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
                           color: colorScheme.onSurfaceVariant,
                         ),
                       ),
                     ),
-                  ],
-                ),
-                const SizedBox(height: 5),
-                Row(
-                  children: [
-                    Expanded(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          '连续 $streakDays 天',
-                          style: Theme.of(context).textTheme.labelSmall
-                              ?.copyWith(color: colorScheme.onSurfaceVariant),
-                        ),
-                      ),
+                  ),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: _FlowerTrail(stages: pastDaysFlowers),
                     ),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerRight,
-                        child: _FlowerTrail(stages: pastDaysFlowers),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       ),
@@ -757,59 +810,64 @@ class _TodaySummaryCard extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(8),
-        child: SizedBox.expand(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(
-                      Icons.timer_outlined,
-                      size: 18,
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          '今日练习',
-                          style: Theme.of(context).textTheme.labelLarge,
-                        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.timer_outlined,
+                    size: 18,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        '今日练习',
+                        softWrap: false,
+                        style: Theme.of(context).textTheme.labelLarge,
                       ),
                     ),
-                    Icon(
-                      Icons.chevron_right,
-                      size: 18,
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ],
-                ),
-                const Spacer(),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    AppDateUtils.formatDuration(todaySeconds),
-                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      color: colorScheme.onSurface,
-                      fontWeight: FontWeight.w600,
-                      fontFeatures: const [ui.FontFeature.tabularFigures()],
-                    ),
+                  ),
+                  Icon(
+                    Icons.chevron_right,
+                    size: 18,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 3),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  AppDateUtils.formatDuration(todaySeconds),
+                  softWrap: false,
+                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                    color: colorScheme.onSurface,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: const [ui.FontFeature.tabularFigures()],
                   ),
                 ),
-                const SizedBox(height: 5),
-                Text(
+              ),
+              const SizedBox(height: 3),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
                   todaySeconds > 0 ? '点击补充练习心得' : '今天还没有记录',
+                  softWrap: false,
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     color: colorScheme.onSurfaceVariant,
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),

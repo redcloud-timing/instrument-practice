@@ -380,13 +380,14 @@ void main() {
           .map((canvas) => canvas.painter)
           .whereType<PitchCanvasPainter>()
           .single;
-      expect(painter().cursorTimestamp, epoch + 18000);
+      expect(painter().timeline!.anchorMs, epoch + 18000);
+      expect(painter().playheadMs, epoch + 18000);
       final drag = await tester.startGesture(const Offset(330, 250));
       await drag.moveBy(const Offset(45, 30));
       await drag.moveBy(const Offset(92, 80));
       await drag.up();
       await tester.pump();
-      final frozen = painter().cursorTimestamp!;
+      final frozen = painter().timeline!.anchorMs;
       expect(frozen, lessThan(epoch + 18000));
       expect(painter().verticalOffsetSemitones, greaterThan(0));
       expect(pitch.isRecordingPaused, isFalse);
@@ -394,10 +395,11 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       pitch.setCenterMidi(PitchTraceController.maxCenterMidi);
       await tester.pump();
-      expect(painter().cursorTimestamp, frozen);
+      expect(painter().timeline!.anchorMs, frozen);
+      expect(painter().playheadMs, epoch + 19000);
       await tester.tap(find.text('最新'));
       await tester.pump();
-      expect(painter().cursorTimestamp, epoch + 19000);
+      expect(painter().timeline!.anchorMs, epoch + 19000);
       await tester.pump(const Duration(milliseconds: 300));
       final restored = PitchTraceController(db, MockPitchTraceService());
       await restored.init();
@@ -409,6 +411,159 @@ void main() {
       audio.dispose();
     },
   );
+
+  testWidgets('回放线与时间轴对齐，暂停拖画布不跳播', (tester) async {
+    tester.view.physicalSize = const Size(320, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final folder = Directory.systemTemp.createTempSync('flute-pitch-preview-');
+    addTearDown(() => folder.deleteSync(recursive: true));
+    final path = '${folder.path}/preview.wav';
+    const origin = 14000;
+    File('${folder.path}/preview.json').writeAsStringSync(
+      jsonEncode([
+        for (var time = 1000; time < 11500; time += 40)
+          if (time < 3000 || time > 3800)
+            {
+              'frequency': time < 3000 ? 440 : 493,
+              'amplitude': .1,
+              'clarity': .99,
+              'timestampMillis': origin + time,
+              if (time == 1000) 'recordingStartMs': origin,
+            },
+      ]),
+    );
+    final db = MockDatabaseService();
+    final audio = MockPitchTraceService()..durationMs = 12000;
+    final pitch = PitchTraceController(db, audio)..latestRecordingPath = path;
+    final piano = ReferencePianoController(db, FakePianoService());
+    await pitch.init();
+    await piano.init();
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: pitch),
+          ChangeNotifierProvider.value(value: piano),
+        ],
+        child: const MaterialApp(home: Scaffold(body: PitchTraceScreen())),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    T painter<T>() => tester
+        .widgetList<CustomPaint>(find.byType(CustomPaint))
+        .map((paint) => paint.painter)
+        .whereType<T>()
+        .single;
+
+    void expectFollowing(int elapsedMs, double margin) {
+      final chart = painter<PitchCanvasPainter>();
+      final axis = painter<TimeAxisPainter>();
+      final expected = origin + elapsedMs;
+      expect(chart.playheadMs, expected);
+      expect(axis.playheadMs, expected);
+      expect(chart.timeline, axis.timeline);
+      expect(chart.noteMargin, margin);
+      expect(axis.noteMargin, margin);
+      expect(axis.recordingEndMs, origin + 12000);
+      expect(
+        chart.timeline!.xForTimestamp(expected, 320, margin),
+        closeTo(margin + (320 - margin) * .618, .001),
+      );
+    }
+
+    await tester.tap(find.byIcon(Icons.play_arrow));
+    await tester.pump();
+    expectFollowing(0, 48);
+    expect(painter<PitchCanvasPainter>().highlightedMidi, isNull);
+    expect(tester.widget<Slider>(find.byType(Slider)).max, 12000);
+
+    audio.positionMs = 5000;
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump();
+    expectFollowing(5000, 48);
+    final timeline = painter<PitchCanvasPainter>().timeline!;
+    expect(timeline.contains(origin + 1500), isTrue);
+    expect(timeline.contains(origin + 6500), isTrue);
+    final chart = painter<PitchCanvasPainter>();
+    final playheadX = timeline.xForTimestamp(origin + 5000, 320, 48);
+    const traceGreen = Color(0xFF4CAF50);
+    void drawChart(Canvas canvas) => chart.paint(canvas, const Size(320, 500));
+    expect(
+      drawChart,
+      paints
+        ..something(
+          (method, args) =>
+              method == #drawLine &&
+              (args[1] as Offset).dx < playheadX &&
+              (args[2] as Paint).color.toARGB32() ==
+                  traceGreen.withValues(alpha: .86).toARGB32(),
+        )
+        ..something(
+          (method, args) =>
+              method == #drawLine &&
+              (args[0] as Offset).dx >= playheadX &&
+              (args[2] as Paint).color.toARGB32() ==
+                  traceGreen.withValues(alpha: .86 * .66).toARGB32(),
+        )
+        ..something(
+          (method, args) =>
+              method == #drawLine &&
+              (args[0] as Offset).dx == playheadX &&
+              (args[1] as Offset).dx == playheadX &&
+              (args[2] as Paint).strokeWidth == 1.5,
+        ),
+    );
+    final gapStartX = timeline.xForTimestamp(origin + 3000, 320, 48);
+    final gapEndX = timeline.xForTimestamp(origin + 3800, 320, 48);
+    expect(
+      drawChart,
+      paints..everything(
+        (method, args) =>
+            method != #drawLine ||
+            ((args[2] as Paint).strokeWidth - 1.8).abs() > .001 ||
+            (args[0] as Offset).dx >= gapEndX ||
+            (args[1] as Offset).dx <= gapStartX,
+      ),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('piano-toggle')));
+    await tester.pumpAndSettle();
+    expectFollowing(5000, 64);
+    await tester.tap(find.byIcon(Icons.pause));
+    await tester.pump();
+    await tester.dragFrom(const Offset(165, 280), const Offset(95, 0));
+    await tester.pump();
+    expect(pitch.isPaused, isTrue);
+    expect(pitch.playbackPositionMs, 5000);
+    expect(audio.positionMs, 5000);
+    expect(
+      painter<PitchCanvasPainter>().timeline!.anchorMs,
+      lessThan(origin + 5000),
+    );
+    expect(painter<PitchCanvasPainter>().playheadMs, origin + 5000);
+
+    tester.widget<Slider>(find.byType(Slider)).onChanged!(8500);
+    await tester.pump();
+    expectFollowing(8500, 64);
+    await tester.tap(find.byIcon(Icons.play_arrow));
+    await tester.pump();
+    audio.emitPlaybackComplete();
+    await tester.pump();
+    expectFollowing(12000, 64);
+    expect(pitch.isPlaying, isFalse);
+    await pitch.playRecording('${folder.path}/silent.wav');
+    await tester.pump();
+    expect(painter<PitchCanvasPainter>().history, isEmpty);
+    expect(painter<PitchCanvasPainter>().playheadMs, 0);
+    expect(tester.widget<Slider>(find.byType(Slider)).max, 12000);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    pitch.dispose();
+    piano.dispose();
+    audio.dispose();
+  });
 
   for (final brightness in Brightness.values) {
     testWidgets('小屏${brightness.name}：开关位置、恢复画布、录音和回放布局', (tester) async {

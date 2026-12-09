@@ -3,39 +3,30 @@ package com.redcloudtiming.instrumentpractice
 import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.AudioFormat
-import android.media.AudioManager
-import android.media.AudioRecord
 import android.media.MediaPlayer
-import android.media.MediaRecorder
 import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StandardMethodCodec
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.UUID
-import kotlin.math.abs
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.sqrt
 
 class MainActivity : FlutterActivity() {
+    private var metronomeChannel: MethodChannel? = null
+    private var practiceUiVisible = false
     private val metronomeChannelName = "flute_practice/metronome"
     private val documentsChannelName = "flute_practice/documents"
     private val pitchTraceChannelName = "flute_practice/pitch_trace"
@@ -43,18 +34,25 @@ class MainActivity : FlutterActivity() {
     private val pickDocumentRequestCode = 4701
     private val pickImageRequestCode = 4702
     private val pitchTracePermissionRequestCode = 4801
-    private var toneGenerator: ToneGenerator? = null
+    private val saveRecordingRequestCode = 4802
+    private val importRecordingRequestCode = 4803
+    private var pendingRecordingImport: MethodChannel.Result? = null
     private var pendingPickResult: MethodChannel.Result? = null
+    private var pendingRecordingSave: Pair<File, MethodChannel.Result>? = null
     private var pendingPitchTraceStartResult: MethodChannel.Result? = null
     private var pendingPitchTraceMinFrequency = 80.0
     private var pendingPitchTraceMaxFrequency = 2200.0
     private var pendingPitchTraceWindowSize = 2048
     private var pendingPitchTraceOverlapRatio = 0.5
     private var pitchTraceEventSink: EventChannel.EventSink? = null
-    private var pitchTracker: PitchTracker? = null
     private var mediaPlayer: MediaPlayer? = null
+    private var playbackSeekPositionMs: Int? = null
+    private var reportStartAfterSeek = false
     private val playbackHandler = Handler(Looper.getMainLooper())
-    private var excerptCheck: Runnable? = null
+    @Volatile
+    private var playbackGeneration = 0L
+    private var reportPlaybackActive = false
+    private var reportPlaybackFile: File? = null
     private var pitchTraceChannel: MethodChannel? = null
     private var referencePiano: ReferencePianoPlayer? = null
 
@@ -81,49 +79,44 @@ class MainActivity : FlutterActivity() {
             } else {
                 try {
                     val path = requireNotNull(call.argument<String>("path"))
-                    val tracker = PitchTracker({}, File(filesDir, "recordings"))
-                    tracker.setFrequencyRange(
-                        call.argument<Double>("minHz") ?: 80.0,
-                        call.argument<Double>("maxHz") ?: 4200.0,
-                        forReport = true
-                    )
-                    result.success(tracker.analyzeWav(File(path)))
+                    val file = File(path).canonicalFile
+                    require(file.parentFile == File(filesDir, "recordings").canonicalFile && file.isFile)
+                    val minHz = (call.argument<Double>("minHz") ?: 125.0).coerceIn(125.0, 4100.0)
+                    val maxHz = (call.argument<Double>("maxHz") ?: 4200.0).coerceIn(minHz + 50, 4200.0)
+                    result.success(RecordingReportWav.analyze(file, minHz, maxHz))
                 } catch (_: Exception) {
                     result.error("REPORT_AUDIO", "无法分析这份录音。", null)
                 }
             }
         }
 
-        MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            metronomeChannelName
-        ).setMethodCallHandler { call, result ->
-            when (call.method) {
-                "tick" -> {
-                    val role = call.argument<String>("role") ?: "upbeat"
-                    val soundStyle = call.argument<String>("soundStyle") ?: "classic"
-                    val vibrate = call.argument<Boolean>("vibrate") ?: false
-                    try {
-                        playMetronomeTick(role, soundStyle, vibrate)
-                        result.success(null)
-                    } catch (error: RuntimeException) {
-                        result.error(
-                            "METRONOME_SOUND_ERROR",
-                            error.message,
-                            null
+        val metronome = MethodChannel(messenger, metronomeChannelName)
+        metronomeChannel = metronome
+        MetronomePlaybackService.onTick = { if (practiceUiVisible) metronome.invokeMethod("onTick", it) }
+        MetronomePlaybackService.onFailure = { metronome.invokeMethod("onFailure", it) }
+        metronome.setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "start", "update" -> {
+                        val roles = requireNotNull(call.argument<List<List<String>>>("roles"))
+                        require(roles.isNotEmpty() && roles.all { it.isNotEmpty() })
+                        val pattern = MetronomePlaybackService.Pattern(
+                            (call.argument<Int>("bpm") ?: 80).coerceIn(1, 400), roles,
+                            call.argument<String>("soundStyle") ?: "classic",
+                            call.argument<Boolean>("vibrate") ?: false
                         )
+                        if (call.method == "start") MetronomePlaybackService.start(this, pattern)
+                        else MetronomePlaybackService.update(pattern)
+                        result.success(null)
                     }
+                    "stop" -> {
+                        MetronomePlaybackService.stop()
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
                 }
-                "click" -> {
-                    val accent = call.argument<Boolean>("accent") ?: false
-                    playMetronomeTick(
-                        if (accent) "downbeat" else "upbeat",
-                        "classic",
-                        false
-                    )
-                    result.success(null)
-                }
-                else -> result.notImplemented()
+            } catch (error: RuntimeException) {
+                result.error("METRONOME_SOUND_ERROR", "无法启动后台节拍器。", null)
             }
         }
 
@@ -174,10 +167,15 @@ class MainActivity : FlutterActivity() {
                     startPitchTrace(minFrequency, maxFrequency, windowSize, overlapRatio, result)
                 }
                 "stop" -> {
-                    val recordingPath = stopPitchTrace()
-                    result.success(mapOf("recordingPath" to recordingPath))
+                    try {
+                        val path = RecordingCaptureService.active?.finish()
+                        result.success(mapOf("recordingPath" to path))
+                    } catch (_: Exception) {
+                        result.error("RECORDING_SAVE", "无法保存录音。请检查设备存储空间。", null)
+                    }
                 }
                 "listRecordings" -> listRecordings(result)
+                "importRecording" -> pickRecording(result)
                 "deleteRecording" -> {
                     val path = call.argument<String>("path")
                     if (path.isNullOrBlank()) {
@@ -185,6 +183,14 @@ class MainActivity : FlutterActivity() {
                     } else {
                         deleteRecording(path, result)
                     }
+                }
+                "shareRecording", "saveRecordingAs" -> {
+                    exportRecording(
+                        call.argument<String>("path").orEmpty(),
+                        call.argument<String>("name").orEmpty(),
+                        share = call.method == "shareRecording",
+                        result = result
+                    )
                 }
                 "playRecording" -> {
                     val path = call.argument<String>("path")
@@ -194,11 +200,13 @@ class MainActivity : FlutterActivity() {
                         playRecording(path, result)
                     }
                 }
-                "playReportExcerpt" -> {
-                    playReportExcerpt(
+                "playReportAudio" -> {
+                    playReportAudio(
                         call.argument<String>("path").orEmpty(),
-                        call.argument<Int>("startMs") ?: 0,
-                        call.argument<Int>("endMs") ?: 0,
+                        call.argument<List<List<Int>>>("ranges"),
+                        call.argument<Boolean>("loop") == true,
+                        call.argument<Int>("initialPositionMs") ?: 0,
+                        call.argument<Boolean>("fadeEdges") != false,
                         result
                     )
                 }
@@ -219,13 +227,22 @@ class MainActivity : FlutterActivity() {
                     seekPlayback(positionMs)
                     result.success(null)
                 }
+                "playbackPosition" -> {
+                    val position = playbackSeekPositionMs
+                        ?: runCatching { mediaPlayer?.currentPosition }.getOrNull()
+                    result.success(position)
+                }
                 "pauseRecording" -> {
-                    pausePitchTraceRecording()
+                    RecordingCaptureService.active?.pause()
                     result.success(null)
                 }
                 "resumeRecording" -> {
-                    resumePitchTraceRecording()
-                    result.success(null)
+                    try {
+                        checkNotNull(RecordingCaptureService.active).resume()
+                        result.success(null)
+                    } catch (_: Exception) {
+                        result.error("RECORDING_RESUME", "无法继续录音，请检查麦克风是否可用。", null)
+                    }
                 }
                 else -> result.notImplemented()
             }
@@ -286,37 +303,18 @@ class MainActivity : FlutterActivity() {
         result: MethodChannel.Result
     ) {
         try {
-            if (pitchTracker == null) {
-                pitchTracker = PitchTracker(
-                    { reading ->
-                        runOnUiThread {
-                            pitchTraceEventSink?.success(reading)
-                        }
-                    },
-                    File(filesDir, "recordings")
-                )
-            }
-
-            pitchTracker?.setFrequencyRange(minFrequency, maxFrequency)
-            pitchTracker?.setWindowSize(windowSize)
-            pitchTracker?.setOverlapRatio(overlapRatio)
-            pitchTracker?.start()
-            result.success(null)
+            RecordingCaptureService.start(this, RecordingCaptureService.Request(
+                minFrequency, maxFrequency, windowSize, overlapRatio,
+                { reading -> pitchTraceEventSink?.success(reading) },
+                { error ->
+                    if (error == null) result.success(null)
+                    else result.error("PITCH_TRACE_START_FAILED", error.message ?: "无法开始录音。", null)
+                },
+                { path -> pitchTraceChannel?.invokeMethod("onRecordingInterrupted", path) }
+            ))
         } catch (error: RuntimeException) {
-            result.error("PITCH_TRACE_START_FAILED", error.message, null)
+            result.error("PITCH_TRACE_START_FAILED", "无法开始后台录音。", null)
         }
-    }
-
-    private fun stopPitchTrace(): String? {
-        return pitchTracker?.stop()
-    }
-
-    private fun pausePitchTraceRecording() {
-        pitchTracker?.pause()
-    }
-
-    private fun resumePitchTraceRecording() {
-        pitchTracker?.resume()
     }
 
     private fun hasMicrophonePermission(): Boolean {
@@ -539,7 +537,15 @@ class MainActivity : FlutterActivity() {
             handlePickedDocument(resultCode, data)
             return
         }
+        if (requestCode == saveRecordingRequestCode) {
+            finishRecordingSave(resultCode, data?.data)
+            return
+        }
 
+        if (requestCode == importRecordingRequestCode) {
+            finishRecordingImport(resultCode, data?.data)
+            return
+        }
         super.onActivityResult(requestCode, resultCode, data)
     }
 
@@ -622,103 +628,47 @@ class MainActivity : FlutterActivity() {
         return null
     }
 
-    private fun playMetronomeTick(
-        role: String,
-        soundStyle: String,
-        vibrate: Boolean
-    ) {
-        if (vibrate) {
-            vibrateTick(role)
-        }
-
-        if (role == "rest" || soundStyle == "silent") {
+    @Suppress("DEPRECATION")
+    private fun pickRecording(result: MethodChannel.Result) {
+        if (pendingRecordingImport != null) {
+            result.error("IMPORT_PENDING", "已有录音正在导入。", null)
             return
         }
-
-        val generator = toneGenerator ?: ToneGenerator(
-            AudioManager.STREAM_MUSIC,
-            100
-        ).also { toneGenerator = it }
-
-        generator.startTone(toneTypeFor(role, soundStyle), durationFor(role))
-    }
-
-    private fun toneTypeFor(role: String, soundStyle: String): Int {
-        return when (soundStyle) {
-            "wood" -> when (role) {
-                "downbeat" -> ToneGenerator.TONE_DTMF_1
-                "subdivision" -> ToneGenerator.TONE_DTMF_3
-                else -> ToneGenerator.TONE_DTMF_2
-            }
-            "electronic" -> when (role) {
-                "downbeat" -> ToneGenerator.TONE_DTMF_9
-                "subdivision" -> ToneGenerator.TONE_DTMF_6
-                else -> ToneGenerator.TONE_DTMF_8
-            }
-            "soft" -> when (role) {
-                "downbeat" -> ToneGenerator.TONE_PROP_PROMPT
-                "subdivision" -> ToneGenerator.TONE_PROP_ACK
-                else -> ToneGenerator.TONE_PROP_BEEP
-            }
-            "digital" -> when (role) {
-                "downbeat" -> ToneGenerator.TONE_DTMF_D
-                "subdivision" -> ToneGenerator.TONE_DTMF_S
-                else -> ToneGenerator.TONE_DTMF_P
-            }
-            "warm" -> when (role) {
-                "downbeat" -> ToneGenerator.TONE_DTMF_5
-                "subdivision" -> ToneGenerator.TONE_DTMF_6
-                else -> ToneGenerator.TONE_DTMF_4
-            }
-            "bright" -> when (role) {
-                "downbeat" -> ToneGenerator.TONE_DTMF_7
-                "subdivision" -> ToneGenerator.TONE_DTMF_9
-                else -> ToneGenerator.TONE_DTMF_8
-            }
-            "deep" -> when (role) {
-                "downbeat" -> ToneGenerator.TONE_DTMF_0
-                "subdivision" -> ToneGenerator.TONE_DTMF_A
-                else -> ToneGenerator.TONE_DTMF_1
-            }
-            else -> when (role) {
-                "downbeat" -> ToneGenerator.TONE_PROP_BEEP2
-                "subdivision" -> ToneGenerator.TONE_PROP_ACK
-                else -> ToneGenerator.TONE_PROP_BEEP
-            }
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "audio/*"
+        }
+        pendingRecordingImport = result
+        try {
+            startActivityForResult(intent, importRecordingRequestCode)
+        } catch (_: ActivityNotFoundException) {
+            pendingRecordingImport = null
+            result.error("IMPORT_PICKER", "系统文件选择器不可用。", null)
         }
     }
 
-    private fun durationFor(role: String): Int {
-        return when (role) {
-            "downbeat" -> 90
-            "subdivision" -> 35
-            else -> 60
+    private fun finishRecordingImport(resultCode: Int, uri: Uri?) {
+        val result = pendingRecordingImport ?: return
+        if (resultCode != Activity.RESULT_OK || uri == null) {
+            pendingRecordingImport = null
+            result.success(null)
+            return
         }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun vibrateTick(role: String) {
-        if (role == "rest") return
-
-        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val manager = getSystemService(VibratorManager::class.java)
-            manager.defaultVibrator
-        } else {
-            getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-        }
-
-        if (!vibrator.hasVibrator()) return
-
-        val durationMs = if (role == "downbeat") 24L else 10L
-        val amplitude = if (role == "downbeat") 180 else 80
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            vibrator.vibrate(
-                VibrationEffect.createOneShot(durationMs, amplitude)
-            )
-        } else {
-            vibrator.vibrate(durationMs)
-        }
+        Thread({
+            val imported = runCatching {
+                val name = displayNameFor(uri)
+                val file = RecordingAudioImport.import(applicationContext, uri, File(filesDir, "recordings"))
+                mapOf("path" to file.absolutePath, "title" to name.substringBeforeLast('.').ifBlank { name })
+            }
+            runOnUiThread {
+                if (pendingRecordingImport === result) {
+                    pendingRecordingImport = null
+                    imported.fold(result::success) {
+                        result.error("IMPORT_AUDIO", "无法导入此音频。请检查文件、音频格式和存储空间。", null)
+                    }
+                }
+            }
+        }, "FluteRecordingImport").start()
     }
 
     private fun listRecordings(result: MethodChannel.Result) {
@@ -758,20 +708,24 @@ class MainActivity : FlutterActivity() {
             val player = MediaPlayer().apply {
                 setDataSource(path)
                 prepare()
-                start()
+                setOnSeekCompleteListener { mp ->
+                    if (mediaPlayer === mp) playbackSeekPositionMs = null
+                }
                 setOnCompletionListener { mp ->
                     mp.release()
                     if (mediaPlayer === mp) {
                         mediaPlayer = null
+                        playbackSeekPositionMs = null
                         // 通知 Flutter 播放完成
                         pitchTraceChannel?.invokeMethod("onPlaybackComplete", null)
                     }
                 }
             }
             mediaPlayer = player
-            val durationMs = player.duration
-            result.success(mapOf("name" to file.name, "durationMs" to durationMs))
+            player.start()
+            result.success(mapOf("name" to file.name, "durationMs" to player.duration))
         } catch (e: Exception) {
+            stopPlaybackInternal()
             result.error("PLAYBACK_ERROR", e.message, null)
         }
     }
@@ -780,86 +734,209 @@ class MainActivity : FlutterActivity() {
         stopPlaybackInternal()
     }
 
+    private fun exportRecording(path: String, suggestedName: String, share: Boolean, result: MethodChannel.Result) {
+        if (!share && pendingRecordingSave != null) {
+            result.error("RECORDING_EXPORT_BUSY", "请先完成当前的另存操作。", null)
+            return
+        }
+        try {
+            val file = File(path).canonicalFile
+            require(file.parentFile == File(filesDir, "recordings").canonicalFile &&
+                file.isFile && file.extension.equals("wav", ignoreCase = true))
+            val stem = suggestedName.trim()
+                .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+                .replace(Regex("(?i)\\.wav$"), "")
+                .take(100).trim(' ', '.')
+            val name = if (stem.isEmpty()) file.name else "$stem.wav"
+            if (share) {
+                val uri = FileProvider.getUriForFile(this, "$packageName.recordings", file, name)
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "audio/wav"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = ClipData.newRawUri(name, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(intent, "分享录音"))
+                result.success(null)
+            } else {
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    type = "audio/wav"
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    putExtra(Intent.EXTRA_TITLE, name)
+                }
+                pendingRecordingSave = file to result
+                startActivityForResult(intent, saveRecordingRequestCode)
+            }
+        } catch (_: Exception) {
+            if (!share) pendingRecordingSave = null
+            result.error("RECORDING_EXPORT", if (share) "无法分享这份录音。" else "无法另存这份录音。", null)
+        }
+    }
+
+    private fun finishRecordingSave(resultCode: Int, destination: Uri?) {
+        val (file, result) = pendingRecordingSave ?: return
+        pendingRecordingSave = null
+        if (resultCode != Activity.RESULT_OK || destination == null) {
+            result.success(false)
+            return
+        }
+        val resolver = contentResolver
+        Thread({
+            val saved = runCatching {
+                file.inputStream().use { source ->
+                    requireNotNull(resolver.openOutputStream(destination, "wt")).use { target ->
+                        source.copyTo(target)
+                    }
+                }
+            }.isSuccess
+            if (!saved) {
+                // ACTION_CREATE_DOCUMENT returns a new document. Roll back a failed copy.
+                runCatching { DocumentsContract.deleteDocument(resolver, destination) }
+            }
+            runOnUiThread {
+                if (saved) result.success(true)
+                else result.error("RECORDING_EXPORT", "无法将录音写入所选位置。", null)
+            }
+        }, "FluteRecordingSave").start()
+    }
+
     private fun pausePlayback() {
+        reportStartAfterSeek = false
         try {
             mediaPlayer?.pause()
         } catch (_: Exception) {}
     }
 
     private fun resumePlayback() {
+        if (reportPlaybackActive && playbackSeekPositionMs != null) {
+            reportStartAfterSeek = true
+            return
+        }
         try {
             mediaPlayer?.start()
         } catch (_: Exception) {}
     }
 
     private fun seekPlayback(positionMs: Int) {
+        val player = mediaPlayer ?: return
         try {
-            mediaPlayer?.seekTo(positionMs)
-        } catch (_: Exception) {}
+            playbackSeekPositionMs = positionMs
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                player.seekTo(positionMs.toLong(), MediaPlayer.SEEK_CLOSEST)
+            } else {
+                player.seekTo(positionMs)
+            }
+        } catch (_: Exception) {
+            playbackSeekPositionMs = null
+        }
     }
 
     private fun stopPlaybackInternal() {
-        excerptCheck?.let(playbackHandler::removeCallbacks)
-        excerptCheck = null
+        playbackGeneration++
+        reportPlaybackActive = false
+        reportStartAfterSeek = false
+        playbackSeekPositionMs = null
         mediaPlayer?.release()
         mediaPlayer = null
+        reportPlaybackFile?.delete()
+        reportPlaybackFile = null
     }
 
-    private fun playReportExcerpt(path: String, startMs: Int, endMs: Int, result: MethodChannel.Result) {
+    private fun playReportAudio(
+        path: String,
+        ranges: List<List<Int>>?,
+        loop: Boolean,
+        initialPositionMs: Int,
+        fadeEdges: Boolean,
+        result: MethodChannel.Result
+    ) {
         stopPlaybackInternal()
-        val player = MediaPlayer()
-        mediaPlayer = player
-        fun finish() {
-            if (mediaPlayer !== player) return
-            stopPlaybackInternal()
-            pitchTraceChannel?.invokeMethod("onPlaybackComplete", null)
-        }
-        try {
-            player.setDataSource(path)
-            player.setOnErrorListener { _, _, _ -> finish(); true }
-            player.setOnCompletionListener { finish() }
-            player.prepare()
-            val start = startMs.coerceAtLeast(0)
-            val end = endMs.coerceAtMost(player.duration)
-            require(start < end)
-            val check = object : Runnable {
-                override fun run() {
-                    if (mediaPlayer !== player) return
-                    if (player.currentPosition >= end) finish()
-                    else playbackHandler.postDelayed(this, 25)
+        reportPlaybackActive = true
+        val generation = playbackGeneration
+        Thread({
+            var temporary: File? = null
+            try {
+                val source = File(path).canonicalFile
+                require(source.parentFile == File(filesDir, "recordings").canonicalFile && source.isFile)
+                if (ranges != null) {
+                    temporary = File.createTempFile("report-playback-", ".wav", cacheDir)
+                    val intervals = ranges.map {
+                        require(it.size == 2)
+                        RecordingReportWav.Range(it[0], it[1])
+                    }
+                    RecordingReportWav.writePlayback(source, temporary, intervals, fadeEdges = fadeEdges) {
+                        playbackGeneration == generation
+                    }
                 }
-            }
-            excerptCheck = check
-            fun beginExcerpt() {
-                if (mediaPlayer === player) {
-                    try {
-                        player.start()
-                        playbackHandler.post(check)
-                    } catch (_: IllegalStateException) {
-                        finish()
+                playbackHandler.post {
+                    if (playbackGeneration != generation) {
+                        temporary?.delete()
+                        result.success(null)
+                    } else {
+                        reportPlaybackFile = temporary
+                        startReportPlayer(temporary ?: source, loop, initialPositionMs, result)
+                    }
+                }
+            } catch (_: Exception) {
+                temporary?.delete()
+                playbackHandler.post {
+                    if (playbackGeneration == generation) {
+                        stopPlaybackInternal()
+                        result.error("REPORT_PLAYBACK", "无法回听这份录音。", null)
+                    } else {
+                        result.success(null)
                     }
                 }
             }
-            if (start == 0) {
-                beginExcerpt()
-            } else {
-                player.setOnSeekCompleteListener { beginExcerpt() }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    player.seekTo(start.toLong(), MediaPlayer.SEEK_CLOSEST)
-                } else {
-                    player.seekTo(start)
+        }, "FluteReportPlayback").start()
+    }
+
+    private fun startReportPlayer(
+        file: File, loop: Boolean, initialPositionMs: Int, result: MethodChannel.Result
+    ) {
+        try {
+            val player = MediaPlayer()
+            mediaPlayer = player
+            fun finish() {
+                if (mediaPlayer !== player) return
+                stopPlaybackInternal()
+                pitchTraceChannel?.invokeMethod("onPlaybackComplete", null)
+            }
+            player.setDataSource(file.absolutePath)
+            player.setOnErrorListener { _, _, _ -> finish(); true }
+            player.setOnCompletionListener { finish() }
+            player.setOnSeekCompleteListener {
+                if (mediaPlayer === player) {
+                    playbackSeekPositionMs = null
+                    if (reportStartAfterSeek) {
+                        reportStartAfterSeek = false
+                        runCatching { player.start() }.onFailure { finish() }
+                    }
                 }
+            }
+            player.prepare()
+            player.isLooping = loop
+            if (initialPositionMs > 0) {
+                reportStartAfterSeek = true
+                seekPlayback(initialPositionMs.coerceIn(0, (player.duration - 1).coerceAtLeast(0)))
+                if (playbackSeekPositionMs == null) {
+                    reportStartAfterSeek = false
+                    player.start()
+                }
+            } else {
+                player.start()
             }
             result.success(null)
         } catch (_: Exception) {
             stopPlaybackInternal()
-            result.error("REPORT_PLAYBACK", "无法回听这个片段。", null)
+            result.error("REPORT_PLAYBACK", "无法回听这份录音。", null)
         }
     }
 
     override fun onPause() {
+        practiceUiVisible = false
         referencePiano?.setForeground(false)
-        if (excerptCheck != null) {
+        if (reportPlaybackActive) {
             stopPlaybackInternal()
             pitchTraceChannel?.invokeMethod("onPlaybackComplete", null)
         }
@@ -868,407 +945,29 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        practiceUiVisible = true
+        MetronomePlaybackService.snapshot()?.let {
+            metronomeChannel?.invokeMethod("onTick", it + ("pulse" to false))
+        }
         referencePiano?.setForeground(true)
     }
 
     override fun onDestroy() {
+        pendingRecordingImport?.success(null)
+        pendingRecordingImport = null
+        pendingRecordingSave?.second?.success(false)
+        pendingRecordingSave = null
         referencePiano?.release()
         referencePiano = null
         stopPlaybackInternal()
-        stopPitchTrace()
-        toneGenerator?.release()
-        toneGenerator = null
+        runCatching { RecordingCaptureService.active?.finish() }
+        MetronomePlaybackService.stop()
+        MetronomePlaybackService.onTick = null
+        MetronomePlaybackService.onFailure = null
         super.onDestroy()
     }
 
-    private class PitchTracker(
-        private val onReading: (Map<String, Any>) -> Unit,
-        private val recordingsDir: File
-    ) {
-        private val sampleRate = 44100
-        @Volatile
-        private var windowSize = 2048
-        @Volatile
-        private var overlapRatio = 0.5
-        @Volatile
-        private var minFrequency = 80.0
-        @Volatile
-        private var maxFrequency = 2200.0
 
-        @Volatile
-        private var running = false
-
-        private var worker: Thread? = null
-        private var recorder: AudioRecord? = null
-        private val pcmShorts = mutableListOf<Short>()
-
-        fun setFrequencyRange(minFrequency: Double, maxFrequency: Double, forReport: Boolean = false) {
-            val lowerBound = if (forReport) 65.0 else 80.0
-            val upperBound = if (forReport) 4200.0 else 2600.0
-            val low = minFrequency.coerceIn(lowerBound, upperBound)
-            val high = maxFrequency.coerceIn(lowerBound, upperBound)
-            val cleanLow = min(low, high)
-            val cleanHigh = max(low, high)
-            if (cleanHigh - cleanLow < 50.0) {
-                this.minFrequency = cleanLow
-                this.maxFrequency = (cleanLow + 50.0).coerceAtMost(upperBound)
-                return
-            }
-            this.minFrequency = cleanLow
-            this.maxFrequency = cleanHigh
-        }
-
-        fun setWindowSize(size: Int) {
-            windowSize = size.coerceIn(1024, 8192)
-        }
-
-        fun setOverlapRatio(ratio: Double) {
-            overlapRatio = ratio.coerceIn(0.0, 0.75)
-        }
-
-        @Suppress("MissingPermission")
-        fun start() {
-            if (running) return
-
-            val minBuffer = AudioRecord.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            if (minBuffer <= 0) {
-                throw IllegalStateException("无法初始化麦克风。")
-            }
-
-            val recordBufferSize = max(minBuffer, windowSize * 2)
-            val newRecorder = AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                recordBufferSize
-            )
-            if (newRecorder.state != AudioRecord.STATE_INITIALIZED) {
-                newRecorder.release()
-                throw IllegalStateException("麦克风不可用。")
-            }
-
-            recorder = newRecorder
-            running = true
-            pcmShorts.clear()
-
-            worker = Thread {
-                val hopSize = max(1, (windowSize * (1.0 - overlapRatio)).toInt())
-                val readBuffer = ShortArray(hopSize)
-                val analysisBuffer = mutableListOf<Short>()
-                try {
-                    newRecorder.startRecording()
-                    while (running) {
-                        val read = newRecorder.read(readBuffer, 0, readBuffer.size)
-                        if (read > 0) {
-                            for (i in 0 until read) {
-                                pcmShorts.add(readBuffer[i])
-                                analysisBuffer.add(readBuffer[i])
-                            }
-                            // 当累积的样本达到窗口大小时进行分析
-                            while (analysisBuffer.size >= windowSize) {
-                                val window = analysisBuffer.take(windowSize).toShortArray()
-                                onReading(analyze(window, windowSize))
-                                // 移除 hopSize 个样本（重叠分析）
-                                val removeCount = min(hopSize, analysisBuffer.size)
-                                repeat(removeCount) { analysisBuffer.removeAt(0) }
-                            }
-                        }
-                    }
-                } catch (_: RuntimeException) {
-                    onReading(emptyReading())
-                } finally {
-                    try {
-                        newRecorder.stop()
-                    } catch (_: RuntimeException) {
-                    }
-                    newRecorder.release()
-                }
-            }.also { thread ->
-                thread.name = "FlutePitchTraceTracker"
-                thread.start()
-            }
-        }
-
-        fun pause() {
-            if (!running) return
-            running = false
-            worker?.join(250)
-            worker = null
-            try { recorder?.stop() } catch (_: RuntimeException) {}
-            recorder?.release()
-            recorder = null
-        }
-
-        @Suppress("MissingPermission")
-        fun resume() {
-            if (running) return
-
-            val minBuffer = AudioRecord.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            if (minBuffer <= 0) {
-                onReading(emptyReading())
-                return
-            }
-
-            val recordBufferSize = max(minBuffer, windowSize * 2)
-            val newRecorder = AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                recordBufferSize
-            )
-            if (newRecorder.state != AudioRecord.STATE_INITIALIZED) {
-                newRecorder.release()
-                onReading(emptyReading())
-                return
-            }
-
-            recorder = newRecorder
-            running = true
-
-            worker = Thread {
-                val buffer = ShortArray(windowSize)
-                try {
-                    newRecorder.startRecording()
-                    while (running) {
-                        val read = newRecorder.read(buffer, 0, buffer.size)
-                        if (read > 0) {
-                            for (i in 0 until read) {
-                                pcmShorts.add(buffer[i])
-                            }
-                            onReading(analyze(buffer, read))
-                        }
-                    }
-                } catch (_: RuntimeException) {
-                    onReading(emptyReading())
-                } finally {
-                    try {
-                        newRecorder.stop()
-                    } catch (_: RuntimeException) {
-                    }
-                    newRecorder.release()
-                }
-            }.also { thread ->
-                thread.name = "FlutePitchTraceTracker"
-                thread.start()
-            }
-        }
-
-        fun stop(): String? {
-            running = false
-            worker?.join(250)
-            worker = null
-            recorder = null
-
-            val path = if (pcmShorts.isNotEmpty()) {
-                writeWav()
-            } else {
-                null
-            }
-            pcmShorts.clear()
-            return path
-        }
-
-        private fun writeWav(): String {
-            val bytes = shortsToBytes(pcmShorts)
-            val timestamp = System.currentTimeMillis()
-            recordingsDir.mkdirs()
-            val dateStr = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.getDefault()).format(Date(timestamp))
-            val file = File(recordingsDir, "${dateStr}_${UUID.randomUUID()}.wav")
-            val totalDataLen = bytes.size + 36
-            val byteRate = sampleRate * 1 * 16 / 8
-
-            file.outputStream().use { out ->
-                out.write("RIFF".toByteArray())
-                out.write(intToByteArray(totalDataLen))
-                out.write("WAVE".toByteArray())
-                out.write("fmt ".toByteArray())
-                out.write(intToByteArray(16))
-                out.write(shortToByteArray(1))
-                out.write(shortToByteArray(1))
-                out.write(intToByteArray(sampleRate))
-                out.write(intToByteArray(byteRate))
-                out.write(shortToByteArray(2))
-                out.write(shortToByteArray(16))
-                out.write("data".toByteArray())
-                out.write(intToByteArray(bytes.size))
-                out.write(bytes)
-            }
-
-            return file.absolutePath
-        }
-
-        private fun shortsToBytes(shorts: List<Short>): ByteArray {
-            val bytes = ByteArray(shorts.size * 2)
-            for (i in shorts.indices) {
-                val value = shorts[i].toInt()
-                bytes[i * 2] = (value and 0xFF).toByte()
-                bytes[i * 2 + 1] = ((value shr 8) and 0xFF).toByte()
-            }
-            return bytes
-        }
-
-        private fun intToByteArray(value: Int): ByteArray {
-            return byteArrayOf(
-                (value and 0xFF).toByte(),
-                ((value shr 8) and 0xFF).toByte(),
-                ((value shr 16) and 0xFF).toByte(),
-                ((value shr 24) and 0xFF).toByte()
-            )
-        }
-
-        private fun shortToByteArray(value: Int): ByteArray {
-            return byteArrayOf(
-                (value and 0xFF).toByte(),
-                ((value shr 8) and 0xFF).toByte()
-            )
-        }
-
-        fun analyzeWav(file: File): Map<String, Any> {
-            require(file.canonicalFile.parentFile == recordingsDir.canonicalFile)
-            return RecordingReportWav.analyze(file) { samples, length, rate, output, offset ->
-                measurePitch(samples, length, rate, output, offset)
-            }
-        }
-
-        private fun analyze(buffer: ShortArray, read: Int): Map<String, Any> {
-            val output = DoubleArray(3)
-            measurePitch(buffer, read, sampleRate, output, 0)
-            return reading(output[0], output[1], output[2])
-        }
-
-        private fun measurePitch(
-            buffer: ShortArray, read: Int, rate: Int, output: DoubleArray, offset: Int
-        ) {
-            var sum = 0.0
-            for (i in 0 until read) {
-                sum += buffer[i].toDouble()
-            }
-            val mean = sum / read
-
-            val samples = DoubleArray(read)
-            var energy = 0.0
-            for (i in 0 until read) {
-                val sample = (buffer[i].toDouble() - mean) / Short.MAX_VALUE
-                samples[i] = sample
-                energy += sample * sample
-            }
-
-            val amplitude = sqrt(energy / read)
-            output[offset + 1] = amplitude
-            if (amplitude < 0.006) return
-
-            val minLag = max(2, (rate / maxFrequency).toInt())
-            val maxLag = min(read - 2, (rate / minFrequency).toInt())
-            if (maxLag <= minLag + 2) return
-            val detected = detectFundamentalLag(samples, read, minLag, maxLag) ?: return
-            output[offset] = rate / detected.lag
-            output[offset + 2] = detected.clarity
-        }
-
-        private data class PitchLagResult(
-            val lag: Double,
-            val clarity: Double
-        )
-
-        private fun detectFundamentalLag(
-            samples: DoubleArray,
-            read: Int,
-            minLag: Int,
-            maxLag: Int
-        ): PitchLagResult? {
-            val yin = DoubleArray(maxLag + 1)
-            for (lag in 1..maxLag) {
-                var difference = 0.0
-                val length = read - lag
-                for (i in 0 until length) {
-                    val delta = samples[i] - samples[i + lag]
-                    difference += delta * delta
-                }
-                yin[lag] = difference
-            }
-
-            var cumulative = 0.0
-            var bestLag = minLag
-            var bestValue = Double.MAX_VALUE
-            for (lag in 1..maxLag) {
-                cumulative += yin[lag]
-                yin[lag] = if (cumulative > 0.0) {
-                    yin[lag] * lag / cumulative
-                } else {
-                    1.0
-                }
-                if (lag >= minLag && yin[lag] < bestValue) {
-                    bestLag = lag
-                    bestValue = yin[lag]
-                }
-            }
-
-            val threshold = 0.18
-            var selectedLag = 0
-            var lag = minLag
-            while (lag <= maxLag) {
-                if (yin[lag] < threshold) {
-                    selectedLag = lag
-                    while (selectedLag + 1 <= maxLag &&
-                        yin[selectedLag + 1] < yin[selectedLag]
-                    ) {
-                        selectedLag++
-                    }
-                    break
-                }
-                lag++
-            }
-
-            if (selectedLag == 0) {
-                if (bestValue > 0.32) return null
-                selectedLag = bestLag
-            }
-
-            val clarity = (1.0 - yin[selectedLag]).coerceIn(0.0, 1.0)
-            if (clarity < 0.52) return null
-
-            return PitchLagResult(refineYinLag(yin, selectedLag), clarity)
-        }
-
-        private fun refineYinLag(yin: DoubleArray, lag: Int): Double {
-            if (lag <= 1 || lag >= yin.size - 2) return lag.toDouble()
-
-            val left = yin[lag - 1]
-            val center = yin[lag]
-            val right = yin[lag + 1]
-            val denominator = left - 2 * center + right
-
-            if (abs(denominator) < 1e-9) return lag.toDouble()
-
-            val offset = 0.5 * (left - right) / denominator
-            return lag + offset.coerceIn(-0.5, 0.5)
-        }
-
-        private fun reading(
-            frequency: Double,
-            amplitude: Double,
-            clarity: Double
-        ): Map<String, Any> {
-            return mapOf(
-                "frequency" to frequency,
-                "amplitude" to amplitude,
-                "clarity" to clarity,
-                "timestampMillis" to System.currentTimeMillis()
-            )
-        }
-
-        private fun emptyReading(): Map<String, Any> {
-            return reading(0.0, 0.0, 0.0)
-        }
-    }
 }
+
+class RecordingFileProvider : FileProvider()

@@ -7,8 +7,14 @@ import 'package:flute_practice/services/pitch_trace_service.dart';
 class MockPitchTraceService implements PitchTraceService {
   final _controller = StreamController<PitchReading>.broadcast();
   final _playbackCompleteController = StreamController<void>.broadcast();
+  final _interrupted = StreamController<String?>.broadcast();
+  ({String path, String title})? importedRecording;
+  List<PitchTraceRecording> savedRecordings = [];
   bool isStarted = false;
   String? stoppedPath;
+  String? recordingPath = '/mock/recording.wav';
+  int durationMs = 1000;
+  int positionMs = 0;
 
   @override
   Stream<PitchReading> get readings => _controller.stream;
@@ -29,19 +35,33 @@ class MockPitchTraceService implements PitchTraceService {
   @override
   Future<String?> stop() async {
     isStarted = false;
-    stoppedPath = '/mock/recording.wav';
+    stoppedPath = recordingPath;
     return stoppedPath;
   }
 
   @override
-  Future<List<PitchTraceRecording>> listRecordings() async => [];
+  Stream<String?> get onRecordingInterrupted => _interrupted.stream;
+
+  @override
+  Future<({String path, String title})?> importRecording() async =>
+      importedRecording;
+
+  @override
+  Future<List<PitchTraceRecording>> listRecordings() async => savedRecordings;
 
   @override
   Future<void> deleteRecording(String path) async {}
 
   @override
+  Future<void> shareRecording(String path, String name) async {}
+
+  @override
+  Future<bool> saveRecordingAs(String path, String name) async => false;
+
+  @override
   Future<Map<String, dynamic>?> playRecording(String path) async {
-    return {'name': 'mock.wav', 'durationMs': 1000};
+    positionMs = 0;
+    return {'name': 'mock.wav', 'durationMs': durationMs};
   }
 
   @override
@@ -54,7 +74,14 @@ class MockPitchTraceService implements PitchTraceService {
   Future<void> resumePlayback() async {}
 
   @override
-  Future<void> seekPlayback(int positionMs) async {}
+  Future<void> seekPlayback(int positionMs) async {
+    this.positionMs = positionMs;
+  }
+
+  @override
+  Future<int?> playbackPosition() async => positionMs;
+
+  void emitPlaybackComplete() => _playbackCompleteController.add(null);
 
   @override
   Future<void> pauseRecording() async {}
@@ -70,6 +97,7 @@ class MockPitchTraceService implements PitchTraceService {
   @override
   void dispose() {
     _controller.close();
+    _interrupted.close();
     _playbackCompleteController.close();
   }
 }

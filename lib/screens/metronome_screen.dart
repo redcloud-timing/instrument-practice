@@ -22,6 +22,14 @@ class MetronomeScreen extends StatelessWidget {
         Column(
           children: [
             const Expanded(child: BeatBoardPanel()),
+            if (controller.errorMessage case final message?)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Text(
+                  message,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
             ControlPanel(
               onPreset: () => _showPresetSheet(context),
               onPattern: () => _showPatternSheet(context),

@@ -8,7 +8,6 @@ import '../models/metronome_preset.dart';
 import '../services/database_service.dart';
 import '../services/metronome_sound_service.dart';
 import '../utils/app_constants.dart';
-import '../utils/app_lifecycle_observer.dart';
 
 /// 节拍控制器
 ///
@@ -21,9 +20,12 @@ import '../utils/app_lifecycle_observer.dart';
 /// - 预设管理（保存/加载/删除）
 /// - 音效风格切换
 /// - 闪光/震动反馈
-/// - 后台自动暂停（通过 [attachLifecycleObserver]）
+/// - 锁屏后由 Android 前台服务继续计拍
 class MetronomeController extends ChangeNotifier {
-  MetronomeController(this._databaseService, this._soundService);
+  MetronomeController(this._databaseService, this._soundService) {
+    _ticks = _soundService.ticks.listen(_onTick);
+    _failures = _soundService.failures.listen(_onFailure);
+  }
 
   final DatabaseService _databaseService;
   final MetronomeSoundService _soundService;
@@ -60,10 +62,11 @@ class MetronomeController extends ChangeNotifier {
 
   bool showCometAnimation = false;
 
-  Timer? _ticker;
   Timer? _saveDebounce;
-  AppLifecycleObserver? _lifecycleObserver;
-  bool _pausedByLifecycle = false;
+  late final StreamSubscription<MetronomeTick> _ticks;
+  late final StreamSubscription<String> _failures;
+  String? errorMessage;
+  int _run = 0;
   final List<DateTime> _tapTempoTimes = [];
 
   int get beatsPerBar => beatPattern.length;
@@ -75,13 +78,6 @@ class MetronomeController extends ChangeNotifier {
 
   int totalTicksForBeat(int index) {
     return subdivisionCountForBeat(index) + 1;
-  }
-
-  Duration get _currentTickDelay {
-    final beatIndex = currentBeat <= 0 ? 0 : currentBeat - 1;
-    return Duration(
-      milliseconds: (60000 / bpm / totalTicksForBeat(beatIndex)).round(),
-    );
   }
 
   Duration get barDuration {
@@ -122,9 +118,6 @@ class MetronomeController extends ChangeNotifier {
     if (cleanValue == bpm) return;
 
     bpm = cleanValue;
-    if (isRunning) {
-      _scheduleNextTick();
-    }
     _markChanged();
   }
 
@@ -253,9 +246,6 @@ class MetronomeController extends ChangeNotifier {
           List<BeatType>.of(subdivisionPatterns[i]),
     ];
 
-    if (isRunning && currentBeat == beatIndex + 1) {
-      _scheduleNextTick();
-    }
     selectedPresetName = customPresetName;
     _markChanged();
   }
@@ -275,9 +265,6 @@ class MetronomeController extends ChangeNotifier {
     ];
 
     currentSubdivision = _clampCurrentSubdivision();
-    if (isRunning && currentBeat == beatIndex + 1) {
-      _scheduleNextTick();
-    }
     selectedPresetName = customPresetName;
     _markChanged();
   }
@@ -338,22 +325,58 @@ class MetronomeController extends ChangeNotifier {
 
   void start() {
     if (isRunning) return;
-
     isRunning = true;
-    currentBeat = 0;
-    currentSubdivision = 0;
+    errorMessage = null;
+    final run = ++_run;
+    unawaited(_startSound(run));
+    notifyListeners();
+  }
 
-    _playTick();
+  Future<void> _startSound(int run) async {
+    try {
+      await _soundService.start(_soundPattern);
+    } catch (_) {
+      if (run == _run) _onFailure('无法启动后台节拍器。');
+    }
   }
 
   void stop() {
     if (!isRunning) return;
+    _resetClock();
+    unawaited(_stopSound());
+    notifyListeners();
+  }
 
+  Future<void> _stopSound() async {
+    try {
+      await _soundService.stop();
+    } catch (error) {
+      debugPrint('Metronome stop: $error');
+    }
+  }
+
+  void _resetClock() {
+    _run++;
     isRunning = false;
     currentBeat = 0;
     currentSubdivision = 0;
-    _ticker?.cancel();
-    _ticker = null;
+  }
+
+  void _onFailure(String message) {
+    if (!isRunning) return;
+    _resetClock();
+    errorMessage = message;
+    notifyListeners();
+  }
+
+  void _onTick(MetronomeTick tick) {
+    if (!isRunning) return;
+    currentBeat = tick.beat.clamp(1, beatsPerBar);
+    currentSubdivision = tick.subdivision.clamp(
+      0,
+      subdivisionCountForBeat(currentBeat - 1),
+    );
+    if (tick.pulse) flashPulse++;
     notifyListeners();
   }
 
@@ -365,10 +388,6 @@ class MetronomeController extends ChangeNotifier {
     currentBeat = math.min(currentBeat, beatsPerBar);
     currentSubdivision = _clampCurrentSubdivision();
 
-    if (isRunning) {
-      _scheduleNextTick();
-    }
-
     if (shouldSave) {
       _markChanged();
     } else {
@@ -376,69 +395,31 @@ class MetronomeController extends ChangeNotifier {
     }
   }
 
-  void _scheduleNextTick() {
-    _ticker?.cancel();
-    if (!isRunning) return;
-    _ticker = Timer(_currentTickDelay, _playTick);
-  }
+  MetronomePattern get _soundPattern => (
+    bpm: bpm,
+    roles: [
+      for (var i = 0; i < beatsPerBar; i++)
+        [
+          _roleForBeatType(beatPattern[i]),
+          for (final type in subdivisionPatterns[i]) _roleForBeatType(type),
+        ],
+    ],
+    soundStyle: soundStyle,
+    vibrate: vibrationEnabled,
+  );
 
-  void _playTick() {
-    if (!isRunning) return;
+  MetronomeSoundRole _roleForBeatType(BeatType type) => switch (type) {
+    BeatType.accent => MetronomeSoundRole.downbeat,
+    BeatType.subaccent => MetronomeSoundRole.upbeat,
+    BeatType.normal => MetronomeSoundRole.subdivision,
+    BeatType.rest => MetronomeSoundRole.rest,
+  };
 
-    if (currentBeat == 0) {
-      currentBeat = 1;
-      currentSubdivision = 0;
-    } else if (currentSubdivision < subdivisionCountForBeat(currentBeat - 1)) {
-      currentSubdivision++;
-    } else {
-      currentBeat = (currentBeat % beatsPerBar) + 1;
-      currentSubdivision = 0;
-    }
-
-    final role = _currentSoundRole();
-    if (role == MetronomeSoundRole.downbeat) {
-      flashPulse++;
-    }
-
-    notifyListeners();
-
-    unawaited(
-      _soundService.playTick(
-        role: role,
-        soundStyle: soundStyle,
-        vibrate: vibrationEnabled && role != MetronomeSoundRole.rest,
-      ),
-    );
-
-    _scheduleNextTick();
-  }
-
-  MetronomeSoundRole _currentSoundRole() {
-    if (currentBeat <= 0) return MetronomeSoundRole.rest;
-
-    if (currentSubdivision == 0) {
-      return _roleForBeatType(beatPattern[currentBeat - 1], mainBeat: true);
-    }
-
-    final dots = subdivisionPatterns[currentBeat - 1];
-    final dotIndex = currentSubdivision - 1;
-    if (dotIndex < 0 || dotIndex >= dots.length) {
-      return MetronomeSoundRole.rest;
-    }
-
-    return _roleForBeatType(dots[dotIndex], mainBeat: false);
-  }
-
-  MetronomeSoundRole _roleForBeatType(BeatType type, {required bool mainBeat}) {
-    switch (type) {
-      case BeatType.accent:
-        return MetronomeSoundRole.downbeat;
-      case BeatType.subaccent:
-        return MetronomeSoundRole.upbeat;
-      case BeatType.normal:
-        return MetronomeSoundRole.subdivision;
-      case BeatType.rest:
-        return MetronomeSoundRole.rest;
+  Future<void> _updateSound() async {
+    try {
+      await _soundService.update(_soundPattern);
+    } catch (error) {
+      debugPrint('Metronome update: $error');
     }
   }
 
@@ -547,6 +528,7 @@ class MetronomeController extends ChangeNotifier {
   }
 
   void _markChanged() {
+    if (isRunning) unawaited(_updateSound());
     _scheduleSaveSettings();
     notifyListeners();
   }
@@ -587,30 +569,13 @@ class MetronomeController extends ChangeNotifier {
     return [for (final row in source) List<BeatType>.of(row)];
   }
 
-  /// 注册 App 生命周期监听，后台时自动暂停节拍
-  void attachLifecycleObserver() {
-    _lifecycleObserver?.dispose();
-    _lifecycleObserver = AppLifecycleObserver(
-      onPaused: () {
-        if (isRunning) {
-          _pausedByLifecycle = true;
-          stop();
-        }
-      },
-      onResumed: () {
-        if (_pausedByLifecycle) {
-          _pausedByLifecycle = false;
-          start();
-        }
-      },
-    );
-    _lifecycleObserver!.attach();
-  }
-
   @override
   void dispose() {
-    _lifecycleObserver?.dispose();
-    _ticker?.cancel();
+    if (isRunning) unawaited(_stopSound());
+    _resetClock();
+    unawaited(_ticks.cancel());
+    unawaited(_failures.cancel());
+    _soundService.dispose();
     _saveDebounce?.cancel();
     super.dispose();
   }

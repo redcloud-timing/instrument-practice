@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
@@ -12,7 +13,6 @@ import '../services/database_service.dart';
 import '../services/pitch_trace_service.dart';
 import '../services/recording_report_service.dart';
 import '../utils/app_constants.dart';
-import '../utils/app_lifecycle_observer.dart';
 
 /// 听音控制器
 ///
@@ -24,7 +24,7 @@ import '../utils/app_lifecycle_observer.dart';
 /// - 录音启停与元数据管理
 /// - 录音回放控制（播放/暂停/跳转）
 /// - 频率范围与音阶过滤设置
-/// - 后台自动停止（通过 [attachLifecycleObserver]）
+/// - 锁屏后由 Android 前台服务继续录音
 class PitchTraceController extends ChangeNotifier {
   PitchTraceController(
     this._databaseService,
@@ -62,6 +62,9 @@ class PitchTraceController extends ChangeNotifier {
   String? get recordingProjectId =>
       isRunning ? _recordingPractice.exerciseId : null;
   int? _startedRecordingAtMs;
+  int? get recordingStartTimestampMs => _startedRecordingAtMs;
+  int? _recordingTimestampMs;
+  int? get recordingTimestampMs => _recordingTimestampMs;
 
   Stream<void> get onExcerptComplete => _pitchTraceService.onPlaybackComplete;
 
@@ -101,13 +104,41 @@ class PitchTraceController extends ChangeNotifier {
     return null;
   }
 
-  Future<void> playReportExcerpt(String path, int startMs, int endMs) async {
+  int _reportPlaybackRequest = 0;
+
+  Future<void> playReportAudio(
+    String path, {
+    List<ReportPlaybackRange>? ranges,
+    bool loop = false,
+    int initialPositionMs = 0,
+    bool fadeEdges = true,
+  }) async {
     if (isRunning || isBusy) throw StateError('正在录音，请先停止录音。');
+    final request = ++_reportPlaybackRequest;
     if (isPlaying) await stopPlayback();
-    await reports!.playExcerpt(path, startMs, endMs);
+    if (request != _reportPlaybackRequest) return;
+    await reports!.playAudio(
+      path,
+      ranges: ranges,
+      loop: loop,
+      initialPositionMs: initialPositionMs,
+      fadeEdges: fadeEdges,
+    );
   }
 
-  Future<void> stopReportExcerpt() => _pitchTraceService.stopPlayback();
+  Future<void> stopReportAudio() {
+    _reportPlaybackRequest++;
+    return _pitchTraceService.stopPlayback();
+  }
+
+  Future<void> pauseReportAudio() => _pitchTraceService.pausePlayback();
+
+  Future<void> resumeReportAudio() => _pitchTraceService.resumePlayback();
+
+  Future<void> seekReportAudio(int positionMs) =>
+      _pitchTraceService.seekPlayback(positionMs);
+
+  Future<int?> reportAudioPosition() => _pitchTraceService.playbackPosition();
 
   bool isRunning = false;
   bool isBusy = false;
@@ -116,6 +147,8 @@ class PitchTraceController extends ChangeNotifier {
 
   final List<PitchReading> _history = [];
   List<PitchReading> get history => List.unmodifiable(_history);
+  final List<PitchReading> _recordingPitchHistory = [];
+  bool _previousReadingHasPitch = false;
 
   String? latestRecordingPath;
   bool isPlaying = false;
@@ -129,6 +162,7 @@ class PitchTraceController extends ChangeNotifier {
 
   int _playbackPositionMs = 0;
   int get playbackPositionMs => _playbackPositionMs;
+  int get playbackDurationMs => _playbackDurationMs;
 
   final List<PitchTraceRecording> _recordings = [];
   List<PitchTraceRecording> get recordings => List.unmodifiable(_recordings);
@@ -137,11 +171,13 @@ class PitchTraceController extends ChangeNotifier {
   StreamSubscription<void>? _playbackCompleteSubscription;
   Timer? _playbackTimer;
   Timer? _settingsSaveDebounce;
-  AppLifecycleObserver? _lifecycleObserver;
-  bool _pausedByLifecycle = false;
-  int _playbackStartRealMs = 0;
-  int _playbackPausedOffset = 0;
+  StreamSubscription<String?>? _recordingInterruptionSubscription;
+  bool isImportingRecording = false;
   int _playbackDurationMs = 0;
+  int _playbackCommandRevision = 0;
+  int _playbackClockRevision = 0;
+  int _seekRevision = 0;
+  bool _isSeekingPlayback = false;
 
   /// notifyListeners 节流：限制 UI 刷新频率为 ~30Hz
   int _lastNotifyMs = 0;
@@ -195,14 +231,25 @@ class PitchTraceController extends ChangeNotifier {
   int _centerMidi = 72;
   int get centerMidi => _centerMidi;
 
-  final List<PitchReading> _loadedRecordingHistory = [];
-  List<PitchReading> get loadedRecordingHistory =>
-      List.unmodifiable(_loadedRecordingHistory);
+  List<PitchReading> _loadedRecordingHistory = const [];
+  List<PitchReading> get loadedRecordingHistory => _loadedRecordingHistory;
   String? _loadedRecordingPath;
+  String? get loadedRecordingPath => _loadedRecordingPath;
+  int _loadedRecordingStartMs = 0;
+  int get loadedRecordingStartMs => _loadedRecordingStartMs;
+  bool get hasPlaybackPosition =>
+      playingPath != null && playingPath == _loadedRecordingPath;
 
   final Map<String, _RecordingMetadata> _recordingMetadata = {};
 
   Future<void> init() async {
+    _recordingInterruptionSubscription ??= _pitchTraceService
+        .onRecordingInterrupted
+        .listen((path) {
+          if (!isRunning || isBusy) return;
+          errorMessage = path == null ? '麦克风采集中断，未能保存录音。' : '麦克风采集中断，已保存收到的录音。';
+          unawaited(_finishRecording(() async => path));
+        });
     await Future.wait([_loadSettings(), _loadRecordingMetadata()]);
     notifyListeners();
   }
@@ -397,34 +444,30 @@ class PitchTraceController extends ChangeNotifier {
   }) async {
     if (isBusy || isRunning) return;
 
+    final hasPlayback = isPlaying || _loadedRecordingPath != null;
     isBusy = true;
     _recordingPractice = practice;
     errorMessage = null;
+    reading = null;
     _history.clear();
-    _loadedRecordingHistory.clear();
-    _loadedRecordingPath = null;
+    _recordingPitchHistory.clear();
+    _previousReadingHasPitch = false;
+    _startedRecordingAtMs = null;
+    _recordingTimestampMs = null;
+    _clearLoadedRecording();
     latestRecordingPath = null;
     isRecordingPaused = false;
     _pauseStartMs = 0;
     _totalPauseOffsetMs = 0;
 
     // 互斥：开始录音前停止播放
-    if (isPlaying) {
-      await _pitchTraceService.stopPlayback();
-      _stopPlaybackTimer();
-      _playbackCompleteSubscription?.cancel();
-      _playbackCompleteSubscription = null;
-      playingPath = null;
-      playingName = null;
-      isPlaying = false;
-      isPaused = false;
-      _playbackPositionMs = 0;
-      _playbackDurationMs = 0;
-    }
+    _playbackCommandRevision++;
+    _clearPlayback();
 
     notifyListeners();
 
     try {
+      if (hasPlayback) await _pitchTraceService.stopPlayback();
       _listenToReadings();
       _recordingReportSettings = _reportSettings(atRecording: true);
       await _pitchTraceService.start(
@@ -434,6 +477,7 @@ class PitchTraceController extends ChangeNotifier {
         overlapRatio: _overlapRatio,
       );
       _startedRecordingAtMs = DateTime.now().millisecondsSinceEpoch;
+      _recordingTimestampMs = _startedRecordingAtMs;
       isRunning = true;
     } on PitchTraceException catch (error) {
       errorMessage = error.message;
@@ -446,27 +490,37 @@ class PitchTraceController extends ChangeNotifier {
   void _listenToReadings() {
     _readingSubscription?.cancel();
     _readingSubscription = _pitchTraceService.readings.listen((value) {
+      final startMs = _startedRecordingAtMs;
+      if (!isRunning || isRecordingPaused || startMs == null) return;
+
       reading = value;
-      if (isRecordingPaused) {
-        _throttledNotify();
-        return;
-      }
+      final samplePositionMs = value.recordingPositionMs;
+      final pointMs = samplePositionMs == null
+          ? value.timestampMillis - _totalPauseOffsetMs
+          : startMs + samplePositionMs;
+      final recordedThroughMs = value.recordedThroughMs;
+      final captureMs = recordedThroughMs == null
+          ? pointMs
+          : startMs + recordedThroughMs;
+      _recordingTimestampMs = math.max(_recordingTimestampMs!, captureMs);
       if (value.hasPitch) {
-        final adjusted = _totalPauseOffsetMs > 0
-            ? PitchReading(
-                frequency: value.frequency,
-                amplitude: value.amplitude,
-                clarity: value.clarity,
-                timestampMillis: value.timestampMillis - _totalPauseOffsetMs,
-              )
-            : value;
-        _history.add(adjusted);
-        final cutoff = adjusted.timestampMillis - AppConstants.historyWindowMs;
-        _history.removeWhere((r) => r.timestampMillis < cutoff);
-        // 硬性容量上限：时间窗口移除之外的安全网
-        if (_history.length > _maxHistoryLength) {
-          _history.removeRange(0, _history.length - _maxHistoryLength);
-        }
+        final point = PitchReading(
+          frequency: value.frequency,
+          amplitude: value.amplitude,
+          clarity: value.clarity,
+          timestampMillis: pointMs,
+          startsAfterSilence: !_previousReadingHasPitch,
+        );
+        _history.add(point);
+        _recordingPitchHistory.add(point);
+      }
+      _previousReadingHasPitch = value.hasPitch;
+      final cutoff = _recordingTimestampMs! - AppConstants.historyWindowMs;
+      if (_history.isNotEmpty && _history.first.timestampMillis < cutoff) {
+        _history.removeWhere((point) => point.timestampMillis < cutoff);
+      }
+      if (_history.length > _maxHistoryLength) {
+        _history.removeRange(0, _history.length - _maxHistoryLength);
       }
       _throttledNotify();
     });
@@ -486,6 +540,7 @@ class PitchTraceController extends ChangeNotifier {
     try {
       await _pitchTraceService.pauseRecording();
       isRecordingPaused = true;
+      _previousReadingHasPitch = false;
       _pauseStartMs = DateTime.now().millisecondsSinceEpoch;
       notifyListeners();
     } on PitchTraceException catch (error) {
@@ -508,26 +563,27 @@ class PitchTraceController extends ChangeNotifier {
     }
   }
 
-  Future<void> stop() async {
+  Future<void> stop() => _finishRecording(_pitchTraceService.stop);
+
+  Future<void> _finishRecording(Future<String?> Function() finish) async {
     if (isBusy || !isRunning) return;
 
-    isRecordingPaused = false;
     isBusy = true;
     notifyListeners();
 
     try {
-      final historyToSave = List<PitchReading>.from(_history);
-      latestRecordingPath = await _pitchTraceService.stop();
-      isRunning = false;
-      if (latestRecordingPath != null) {
-        if (historyToSave.isNotEmpty) {
-          _savePitchHistory(latestRecordingPath!, historyToSave);
-        }
+      latestRecordingPath = await finish();
+      final path = latestRecordingPath;
+      if (path != null && _recordingPitchHistory.isNotEmpty) {
+        _savePitchHistory(path, _recordingPitchHistory);
+      }
+      _recordingPitchHistory.clear();
+      if (path != null) {
         await loadRecordings();
         final reportService = reports;
         if (reportService != null) {
           for (final recording in _recordings) {
-            if (recording.path != latestRecordingPath) continue;
+            if (recording.path != path) continue;
             final settings =
                 _recordingReportSettings ?? _reportSettings(atRecording: false);
             final startedAt = _startedRecordingAtMs;
@@ -552,6 +608,8 @@ class PitchTraceController extends ChangeNotifier {
     } on PitchTraceException catch (error) {
       errorMessage = error.message;
     } finally {
+      isRunning = false;
+      isRecordingPaused = false;
       isBusy = false;
       notifyListeners();
     }
@@ -579,51 +637,58 @@ class PitchTraceController extends ChangeNotifier {
     try {
       final jsonPath = wavPath.replaceAll('.wav', '.json');
       final file = File(jsonPath);
-      final list = history
-          .where((r) => r.hasPitch)
-          .map(
-            (r) => {
-              'frequency': r.frequency,
-              'amplitude': r.amplitude,
-              'clarity': r.clarity,
-              'timestampMillis': r.timestampMillis,
-            },
-          )
-          .toList();
+      final list = [
+        for (final (index, r) in history.indexed)
+          {
+            'frequency': r.frequency,
+            'amplitude': r.amplitude,
+            'clarity': r.clarity,
+            'timestampMillis': r.timestampMillis,
+            if (r.startsAfterSilence) 'startsAfterSilence': true,
+            if (index == 0) 'recordingStartMs': _startedRecordingAtMs,
+          },
+      ];
       file.writeAsStringSync(jsonEncode(list));
     } catch (e) {
       debugPrint('PitchTraceController._savePitchHistory error: $e');
     }
   }
 
-  List<PitchReading> _loadPitchHistory(String wavPath) {
+  void _loadPitchHistory(String wavPath) {
+    _clearLoadedRecording();
+    _loadedRecordingPath = wavPath;
     try {
       final jsonPath = wavPath.replaceAll('.wav', '.json');
       final file = File(jsonPath);
-      if (!file.existsSync()) return [];
+      if (!file.existsSync()) return;
       final list = jsonDecode(file.readAsStringSync()) as List;
-      return list.map((item) {
-        final m = Map<String, Object?>.from(item as Map);
-        return PitchReading.fromMap(m);
-      }).toList();
+      if (list.isEmpty) return;
+      final history = [
+        for (final item in list) PitchReading.fromMap(item as Map),
+      ];
+      final metadata = list.first as Map;
+      _loadedRecordingStartMs =
+          metadata['recordingStartMs'] as int? ?? history.first.timestampMillis;
+      _loadedRecordingHistory = List.unmodifiable(history);
     } catch (e) {
       debugPrint('PitchTraceController._loadPitchHistory error: $e');
-      return [];
     }
   }
 
   Future<void> loadRecordingForDisplay(String path) async {
-    _loadedRecordingHistory.clear();
-    _loadedRecordingPath = path;
-    final history = _loadPitchHistory(path);
-    _loadedRecordingHistory.addAll(history);
+    _loadPitchHistory(path);
     notifyListeners();
   }
 
   void clearLoadedRecording() {
-    _loadedRecordingHistory.clear();
-    _loadedRecordingPath = null;
+    _clearLoadedRecording();
     notifyListeners();
+  }
+
+  void _clearLoadedRecording() {
+    _loadedRecordingHistory = const [];
+    _loadedRecordingPath = null;
+    _loadedRecordingStartMs = 0;
   }
 
   Future<void> loadRecordings() async {
@@ -640,6 +705,35 @@ class PitchTraceController extends ChangeNotifier {
       errorMessage = error.message;
     }
   }
+
+  Future<String?> importRecording() async {
+    if (isImportingRecording || isBusy || isRunning) return null;
+    isImportingRecording = true;
+    final settings = _reportSettings(atRecording: false);
+    notifyListeners();
+    try {
+      final imported = await _pitchTraceService.importRecording();
+      if (imported == null) return null;
+      await loadRecordings();
+      await renameRecording(imported.path, imported.title);
+      for (final recording in _recordings) {
+        if (recording.path == imported.path && reports != null) {
+          unawaited(_generateReport(recording, settings, null));
+          break;
+        }
+      }
+      return imported.path;
+    } finally {
+      isImportingRecording = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> shareRecording(String path, String name) =>
+      _pitchTraceService.shareRecording(path, name);
+
+  Future<bool> saveRecordingAs(String path, String name) =>
+      _pitchTraceService.saveRecordingAs(path, name);
 
   Future<void> renameRecording(String path, String title) async {
     final cleanTitle = title.trim();
@@ -774,17 +868,11 @@ class PitchTraceController extends ChangeNotifier {
         await _saveRecordingMetadata();
       }
       if (_loadedRecordingPath == path) {
-        _loadedRecordingHistory.clear();
-        _loadedRecordingPath = null;
+        _clearLoadedRecording();
       }
       if (latestRecordingPath == path) latestRecordingPath = null;
       if (playingPath == path) {
-        _stopPlaybackTimer();
-        playingPath = null;
-        playingName = null;
-        isPlaying = false;
-        isPaused = false;
-        _playbackPositionMs = 0;
+        _clearPlayback();
       }
       notifyListeners();
     } on PitchTraceException catch (error) {
@@ -794,111 +882,113 @@ class PitchTraceController extends ChangeNotifier {
   }
 
   Future<void> playRecording(String path) async {
+    final command = ++_playbackCommandRevision;
     try {
-      // 互斥：开始播放前停止录音
-      if (isRunning) {
-        await stop();
-      }
+      if (isRunning) await stop();
+      if (command != _playbackCommandRevision || isRunning || isBusy) return;
 
       await _pitchTraceService.stopPlayback();
-      _stopPlaybackTimer();
-      _playbackCompleteSubscription?.cancel();
-
-      _loadedRecordingHistory.clear();
-      _loadedRecordingPath = path;
-      final history = _loadPitchHistory(path);
-      _loadedRecordingHistory.addAll(history);
+      if (command != _playbackCommandRevision) return;
+      _clearPlayback();
+      _loadPitchHistory(path);
 
       final result = await _pitchTraceService.playRecording(path);
+      if (command != _playbackCommandRevision) return;
       playingPath = path;
       playingName = recordingDisplayName(
         path,
         fallback: result?['name'] ?? '录音',
       );
       isPlaying = true;
-      isPaused = false;
-      _playbackPositionMs = 0;
-      _playbackPausedOffset = 0;
       _playbackDurationMs = result?['durationMs'] as int? ?? 0;
-      _startPlaybackTimer();
-
-      // 监听播放完成事件
       _playbackCompleteSubscription = _pitchTraceService.onPlaybackComplete
-          .listen((_) {
-            _onPlaybackComplete();
-          });
-
+          .listen((_) => _onPlaybackComplete());
+      _startPlaybackTimer();
       notifyListeners();
     } on PitchTraceException catch (error) {
+      if (command != _playbackCommandRevision) return;
       errorMessage = error.message;
+      notifyListeners();
     }
   }
 
   Future<void> pausePlayingRecording() async {
     if (!isPlaying || isPaused) return;
+    final command = _playbackCommandRevision;
     try {
       await _pitchTraceService.pausePlayback();
-      _playbackPausedOffset = _playbackPositionMs;
+      if (command != _playbackCommandRevision || !isPlaying) return;
       _stopPlaybackTimer();
       isPaused = true;
+      final seek = _seekRevision;
+      final position = await _pitchTraceService.playbackPosition();
+      if (command != _playbackCommandRevision || !isPlaying || !isPaused) {
+        return;
+      }
+      if (position != null && seek == _seekRevision && !_isSeekingPlayback) {
+        _playbackPositionMs = position;
+      }
       notifyListeners();
     } on PitchTraceException catch (error) {
+      if (command != _playbackCommandRevision) return;
       errorMessage = error.message;
+      notifyListeners();
     }
   }
 
   Future<void> resumePlayingRecording() async {
     if (!isPlaying || !isPaused) return;
+    final command = _playbackCommandRevision;
     try {
       await _pitchTraceService.resumePlayback();
-      _playbackStartRealMs =
-          DateTime.now().millisecondsSinceEpoch - _playbackPausedOffset;
-      _resumeTimerOnly();
+      if (command != _playbackCommandRevision || !isPlaying) return;
       isPaused = false;
+      _startPlaybackTimer();
       notifyListeners();
     } on PitchTraceException catch (error) {
+      if (command != _playbackCommandRevision) return;
       errorMessage = error.message;
+      notifyListeners();
     }
   }
 
   Future<void> seekPlayback(int positionMs) async {
-    if (!isPlaying) return;
+    if (!isPlaying || _playbackDurationMs <= 0) return;
+    final position = positionMs.clamp(0, _playbackDurationMs);
+    final seek = ++_seekRevision;
+    _isSeekingPlayback = true;
     try {
-      await _pitchTraceService.seekPlayback(positionMs);
-      _playbackStartRealMs = DateTime.now().millisecondsSinceEpoch - positionMs;
-      _playbackPositionMs = positionMs;
-      if (isPaused) {
-        _playbackPausedOffset = positionMs;
-      }
+      await _pitchTraceService.seekPlayback(position);
+      if (seek != _seekRevision || !isPlaying) return;
+      _playbackPositionMs = position;
       notifyListeners();
     } on PitchTraceException catch (error) {
+      if (seek != _seekRevision) return;
       errorMessage = error.message;
+      notifyListeners();
+    } finally {
+      if (seek == _seekRevision) _isSeekingPlayback = false;
     }
   }
 
   Future<void> stopPlayback() async {
+    final command = ++_playbackCommandRevision;
     try {
       await _pitchTraceService.stopPlayback();
-      _stopPlaybackTimer();
-      _playbackCompleteSubscription?.cancel();
-      _playbackCompleteSubscription = null;
-      playingPath = null;
-      playingName = null;
-      isPlaying = false;
-      isPaused = false;
-      _playbackPositionMs = 0;
-      _playbackDurationMs = 0;
-      _loadedRecordingHistory.clear();
-      _loadedRecordingPath = null;
+      if (command != _playbackCommandRevision) return;
+      _clearPlayback();
+      _clearLoadedRecording();
       notifyListeners();
     } on PitchTraceException catch (error) {
+      if (command != _playbackCommandRevision) return;
       errorMessage = error.message;
+      notifyListeners();
     }
   }
 
   void _onPlaybackComplete() {
     if (!isPlaying) return;
-    _stopPlaybackTimer();
+    _resetPlaybackClock();
     isPlaying = false;
     isPaused = false;
     _playbackPositionMs = _playbackDurationMs;
@@ -907,40 +997,54 @@ class PitchTraceController extends ChangeNotifier {
 
   void _startPlaybackTimer() {
     _stopPlaybackTimer();
-    _playbackStartRealMs = DateTime.now().millisecondsSinceEpoch;
-    _playbackTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
-      if (!isPlaying || isPaused) return;
-      _playbackPositionMs =
-          DateTime.now().millisecondsSinceEpoch - _playbackStartRealMs;
-      // 检查是否超过录音时长
-      if (_playbackDurationMs > 0 &&
-          _playbackPositionMs >= _playbackDurationMs) {
-        _onPlaybackComplete();
-        return;
+    final clock = _playbackClockRevision;
+    var pending = false;
+    _playbackTimer = Timer.periodic(const Duration(milliseconds: 50), (
+      _,
+    ) async {
+      if (pending || _isSeekingPlayback) return;
+      pending = true;
+      final seek = _seekRevision;
+      try {
+        final position = await _pitchTraceService.playbackPosition();
+        if (clock != _playbackClockRevision || seek != _seekRevision) return;
+        if (position == null) return;
+        if (_playbackDurationMs > 0 && position >= _playbackDurationMs) {
+          _onPlaybackComplete();
+        } else if (position != _playbackPositionMs) {
+          _playbackPositionMs = position;
+          notifyListeners();
+        }
+      } on PitchTraceException {
+        // Retry on the next tick if the native position is temporarily unavailable.
+      } finally {
+        pending = false;
       }
-      notifyListeners();
-    });
-  }
-
-  void _resumeTimerOnly() {
-    _stopPlaybackTimer();
-    _playbackTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
-      if (!isPlaying || isPaused) return;
-      _playbackPositionMs =
-          DateTime.now().millisecondsSinceEpoch - _playbackStartRealMs;
-      // 检查是否超过录音时长
-      if (_playbackDurationMs > 0 &&
-          _playbackPositionMs >= _playbackDurationMs) {
-        _onPlaybackComplete();
-        return;
-      }
-      notifyListeners();
     });
   }
 
   void _stopPlaybackTimer() {
+    _playbackClockRevision++;
     _playbackTimer?.cancel();
     _playbackTimer = null;
+  }
+
+  void _resetPlaybackClock() {
+    _stopPlaybackTimer();
+    _seekRevision++;
+    _isSeekingPlayback = false;
+    unawaited(_playbackCompleteSubscription?.cancel());
+    _playbackCompleteSubscription = null;
+  }
+
+  void _clearPlayback() {
+    _resetPlaybackClock();
+    playingPath = null;
+    playingName = null;
+    isPlaying = false;
+    isPaused = false;
+    _playbackPositionMs = 0;
+    _playbackDurationMs = 0;
   }
 
   void setScale(MusicalScale scale) {
@@ -956,31 +1060,11 @@ class PitchTraceController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 注册 App 生命周期监听，后台时自动停止录音
-  void attachLifecycleObserver() {
-    _lifecycleObserver?.dispose();
-    _lifecycleObserver = AppLifecycleObserver(
-      onPaused: () {
-        if (isRunning) {
-          _pausedByLifecycle = true;
-          unawaited(stop());
-        }
-      },
-      onResumed: () {
-        if (_pausedByLifecycle) {
-          _pausedByLifecycle = false;
-          unawaited(start());
-        }
-      },
-    );
-    _lifecycleObserver!.attach();
-  }
-
   @override
   void dispose() {
-    _lifecycleObserver?.dispose();
-    _stopPlaybackTimer();
-    _playbackCompleteSubscription?.cancel();
+    _recordingInterruptionSubscription?.cancel();
+    _playbackCommandRevision++;
+    _resetPlaybackClock();
     final hasPendingSettingsSave = _settingsSaveDebounce?.isActive ?? false;
     _settingsSaveDebounce?.cancel();
     if (hasPendingSettingsSave) {
