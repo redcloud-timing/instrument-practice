@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flute_practice/controllers/metronome_controller.dart';
 import 'package:flute_practice/models/metronome_preset.dart';
+import 'package:flute_practice/models/metronome_ramp.dart';
 
 import '../mocks/mock_database_service.dart';
 import '../mocks/mock_metronome_sound_service.dart';
@@ -57,6 +58,51 @@ void main() {
     test('setBpm 限制最大值', () {
       controller.setBpm(999);
       expect(controller.bpm, equals(MetronomeController.maxBpm));
+    });
+
+    test('播放速度由原生节拍确认，细分不延长小节', () {
+      controller.addSubdivisionDotAt(0);
+      controller.start();
+      controller.setBpm(120);
+      expect(mockSound.pattern.bpm, 120);
+      expect(controller.playingBpm, 80);
+      expect(controller.barDuration, const Duration(seconds: 3));
+      mockSound.emitTick(2, 0, bpm: 120);
+      expect(controller.playingBpm, 120);
+      expect(controller.barDuration, const Duration(seconds: 2));
+    });
+  });
+
+  group('阶梯升速', () {
+    test('升速期间同步实际 BPM，手动调速接管', () {
+      controller.startRamp(MetronomeRamp.defaults);
+      final ramp = mockSound.pattern.ramp!;
+      expect(controller.bpm, 60);
+      expect(controller.rampHasStarted, isTrue);
+      mockSound.emitTick(1, 0, bpm: 65, rampId: ramp.id);
+      expect(controller.bpm, 65);
+
+      controller.changeBpm(1);
+      expect(controller.bpm, 66);
+      expect(mockSound.pattern.ramp, isNull);
+      mockSound.emitTick(1, 1, bpm: 65, rampId: ramp.id);
+      expect(controller.bpm, 66);
+    });
+
+    test('通知栏停止同步最终速度，旧会话事件不会停止新会话', () {
+      controller.startRamp(MetronomeRamp.defaults);
+      final oldPattern = mockSound.pattern;
+      mockSound.emitEnd(bpm: 70, rampId: oldPattern.ramp!.id);
+      expect(controller.isRunning, isFalse);
+      expect(controller.currentBeat, 0);
+      expect(controller.bpm, 70);
+      expect(mockSound.stopCount, 0);
+
+      controller.start();
+      mockSound.emitEnd(session: oldPattern.session);
+      expect(controller.isRunning, isTrue);
+      expect(mockSound.pattern.ramp, isNull);
+      expect(mockSound.pattern.bpm, 70);
     });
   });
 

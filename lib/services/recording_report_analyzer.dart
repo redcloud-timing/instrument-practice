@@ -28,11 +28,6 @@ RecordingReportAnalysis analyzeRecordingFrames(
   if (!hopMs.isFinite || hopMs <= 0 || durationMs < 0) {
     throw ArgumentError('Invalid recording timing');
   }
-  int steps(double ms) => math.max(1, (ms / hopMs).round());
-  int boundary(int frame) => frame == count
-      ? durationMs
-      : ((frame - .5) * hopMs).round().clamp(0, durationMs);
-
   final evidence = _PitchEvidence(frames, alternatives, settings);
   final tracked = evidence.track();
   final points = alternatives == null
@@ -42,6 +37,54 @@ RecordingReportAnalysis analyzeRecordingFrames(
     count,
     (i) => sound == null ? frames[i * 3 + 1] : sound[i * 2],
   );
+  return _assembleReport(
+    points,
+    count,
+    hopMs,
+    durationMs,
+    evidence: evidence,
+    rms: rms,
+    sound: sound,
+    hasAlternatives: alternatives != null,
+  );
+}
+
+/// Native stereo analysis already follows one source across note boundaries.
+RecordingReportAnalysis analyzeRecordingMelody(
+  Float64List melody,
+  double hopMs,
+  int durationMs,
+  ReportAnalysisSettings settings,
+) {
+  if (!hopMs.isFinite || hopMs <= 0 || durationMs < 0) {
+    throw ArgumentError('Invalid recording timing');
+  }
+  final offset = 12 * math.log(440 / settings.referenceA4Hz) / math.ln2;
+  final points = [
+    for (var frame = 0; frame < melody.length; frame++)
+      if (melody[frame].isFinite &&
+          melody[frame] > 0 &&
+          (frame * hopMs).round() < durationMs)
+        (frame: frame, midi: melody[frame] + offset, quality: 1.0),
+  ];
+  return _assembleReport(points, melody.length, hopMs, durationMs);
+}
+
+RecordingReportAnalysis _assembleReport(
+  List<_Point> points,
+  int count,
+  double hopMs,
+  int durationMs, {
+  _PitchEvidence? evidence,
+  List<double>? rms,
+  Float64List? sound,
+  bool hasAlternatives = false,
+}) {
+  final isMelody = evidence == null;
+  int steps(double ms) => math.max(1, (ms / hopMs).round());
+  int boundary(int frame) => frame == count
+      ? durationMs
+      : ((frame - .5) * hopMs).round().clamp(0, durationMs);
   final accumulators = <int, _NoteAccumulator>{};
   final timeline = <ReportAudioSpan>[];
   var cursor = 0;
@@ -51,7 +94,7 @@ RecordingReportAnalysis analyzeRecordingFrames(
       for (final point in points.getRange(first, last))
         if (point.frame >= from &&
             point.frame < to &&
-            point.quality >= (alternatives == null ? .70 : .62))
+            point.quality >= (hasAlternatives ? .62 : .70))
           point,
     ];
     if (measured.length < 2) return;
@@ -65,7 +108,7 @@ RecordingReportAnalysis analyzeRecordingFrames(
     final start = boundary(from);
     final end = boundary(to);
     if (end <= start) return;
-    if (alternatives != null &&
+    if (hasAlternatives &&
         end - start < 145 &&
         _median([for (final point in reliable) point.quality]) < .88) {
       return;
@@ -102,6 +145,10 @@ RecordingReportAnalysis analyzeRecordingFrames(
   }
 
   void emitPitchRun(int from, int to, int first, int last) {
+    if (evidence == null || rms == null) {
+      emitNote(from, to, first, last);
+      return;
+    }
     var start = from;
     var pointIndex = first;
     for (final cut in _rearticulations(rms, sound, evidence, from, to, hopMs)) {
@@ -119,9 +166,10 @@ RecordingReportAnalysis analyzeRecordingFrames(
 
   bool continuous(_Point left, _Point right) {
     final gap = right.frame - left.frame - 1;
+    if (evidence == null) return gap == 0;
     if (gap <= steps(35)) return true;
     if (gap > steps(245) || (left.midi - right.midi).abs() >= .75) return false;
-    if (alternatives == null) return gap < steps(180);
+    if (!hasAlternatives) return gap < steps(180);
     var supported = 0;
     for (var i = left.frame + 1; i < right.frame; i++) {
       final progress = (i - left.frame) / (right.frame - left.frame);
@@ -132,10 +180,11 @@ RecordingReportAnalysis analyzeRecordingFrames(
   }
 
   int extend(int edge, int limit, int direction, double midi) {
+    if (evidence == null || rms == null) return edge;
     var index = edge;
     while (index != limit) {
       final next = index + direction;
-      if (alternatives != null) {
+      if (hasAlternatives) {
         if (evidence.support(next, midi) < .31) break;
       } else if (rms[next] < .0008) {
         break;
@@ -191,10 +240,13 @@ RecordingReportAnalysis analyzeRecordingFrames(
   final keys = accumulators.keys.toList()..sort();
   return RecordingReportAnalysis(
     durationMs: durationMs,
-    algorithmVersion: RecordingReportAnalysis.currentAlgorithmVersion,
+    algorithmVersion: isMelody
+        ? RecordingReportAnalysis.stereoAlgorithmVersion
+        : RecordingReportAnalysis.currentAlgorithmVersion,
     displayScaleCents: 50,
     timeline: timeline,
     notes: [for (final key in keys) accumulators[key]!.toNote(key)],
+    melodyTrack: isMelody ? _pitchTrack(points, 0, hopMs, 0) : const [],
   );
 }
 

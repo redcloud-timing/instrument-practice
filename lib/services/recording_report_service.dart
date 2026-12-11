@@ -22,14 +22,21 @@ class RecordingReportService {
 
   Future<int> refreshReport(
     PitchTraceRecording recording,
-    ReportAnalysisSettings settings,
-  ) => _ensureReport(recording, settings, refresh: true);
+    ReportAnalysisSettings settings, {
+    bool useStereoMelody = true,
+  }) => _ensureReport(
+    recording,
+    settings,
+    refresh: true,
+    useStereoMelody: useStereoMelody,
+  );
 
   Future<int> _ensureReport(
     PitchTraceRecording recording,
     ReportAnalysisSettings settings, {
     int? recordedAtMs,
     bool refresh = false,
+    bool useStereoMelody = true,
   }) {
     return _pending.putIfAbsent(recording.name, () async {
       try {
@@ -44,17 +51,21 @@ class RecordingReportService {
         final id = draft.summary.id;
         if (draft.ready && !refresh) return id;
         final basis = draft.summary.settings.withReportRange();
-        final audio = await _analysis.invokeMapMethod<String, Object>(
-          'analyze',
-          {'path': recording.path, 'minHz': basis.minHz, 'maxHz': basis.maxHz},
-        );
+        final audio = await _analysis
+            .invokeMapMethod<String, Object>('analyze', {
+              'path': recording.path,
+              'minHz': basis.minHz,
+              'maxHz': basis.maxHz,
+              if (!useStereoMelody) 'stereoMelody': false,
+            });
         if (audio == null) throw StateError('Missing audio analysis');
         final report = await compute(_analyze, (
-          frames: audio['frames'] as Float64List,
+          frames: audio['frames'] as Float64List?,
+          melody: audio['melody'] as Float64List?,
           hopMs: (audio['hopMs'] as num).toDouble(),
           durationMs: audio['durationMs'] as int,
           settings: basis,
-          sound: audio['sound'] as Float64List,
+          sound: audio['sound'] as Float64List?,
           alternatives: audio['alternatives'] as Float64List?,
         ));
         await store.complete(id, report, settings: basis);
@@ -85,19 +96,31 @@ class RecordingReportService {
 
 RecordingReportAnalysis _analyze(
   ({
-    Float64List frames,
+    Float64List? frames,
+    Float64List? melody,
     double hopMs,
     int durationMs,
     ReportAnalysisSettings settings,
-    Float64List sound,
+    Float64List? sound,
     Float64List? alternatives,
   })
   audio,
-) => analyzeRecordingFrames(
-  audio.frames,
-  audio.hopMs,
-  audio.durationMs,
-  audio.settings,
-  sound: audio.sound,
-  alternatives: audio.alternatives,
-);
+) {
+  final melody = audio.melody;
+  if (melody != null) {
+    return analyzeRecordingMelody(
+      melody,
+      audio.hopMs,
+      audio.durationMs,
+      audio.settings,
+    );
+  }
+  return analyzeRecordingFrames(
+    audio.frames!,
+    audio.hopMs,
+    audio.durationMs,
+    audio.settings,
+    sound: audio.sound,
+    alternatives: audio.alternatives,
+  );
+}

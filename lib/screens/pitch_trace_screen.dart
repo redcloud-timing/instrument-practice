@@ -139,6 +139,7 @@ class PitchTraceScreen extends StatefulWidget {
 }
 
 class _PitchTraceScreenState extends State<PitchTraceScreen> {
+  PianoMode _pianoMode = PianoMode.single;
   double? _browseAnchorMs;
   double _verticalOffsetSemitones = 0;
   int? _recordingStartMs;
@@ -403,15 +404,20 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
                         child: SidePiano(
                           key: const ValueKey('side-piano'),
                           viewport: viewport,
+                          mode: _pianoMode,
                           highlightedMidi: highlightedMidi,
                           isLoading: piano.isLoading,
                           enabled:
                               piano.isReady &&
                               widget.isActive &&
                               routeIsCurrent,
-                          onNoteOn: (midi) =>
-                              piano.noteOn(midi, controller.referenceA4Hz),
-                          onNoteOff: piano.noteOff,
+                          onNotesChanged: (pressed, released) =>
+                              piano.changeNotes(
+                                pressed: pressed,
+                                released: released,
+                                referenceA4Hz: controller.referenceA4Hz,
+                                gain: _pianoMode == PianoMode.single ? 1 : .55,
+                              ),
                         ),
                       ),
                     Positioned(
@@ -451,6 +457,23 @@ class _PitchTraceScreenState extends State<PitchTraceScreen> {
               child: Text(
                 piano.errorMessage!,
                 style: TextStyle(color: colorScheme.error, fontSize: 12),
+              ),
+            ),
+          if (piano.visible)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: SegmentedButton<PianoMode>(
+                  showSelectedIcon: false,
+                  segments: [
+                    for (final mode in PianoMode.values)
+                      ButtonSegment(value: mode, label: Text(mode.label)),
+                  ],
+                  selected: {_pianoMode},
+                  onSelectionChanged: (selection) =>
+                      setState(() => _pianoMode = selection.single),
+                ),
               ),
             ),
           Padding(

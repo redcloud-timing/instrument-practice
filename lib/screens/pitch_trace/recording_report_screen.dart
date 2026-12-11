@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../controllers/pitch_trace_controller.dart';
 import '../../models/recording_report.dart';
 import '../../routes/app_routes.dart';
+import 'melody_overview.dart';
 import 'pitch_accuracy_colors.dart';
 import 'recording_performance_screen.dart';
 
@@ -115,7 +116,7 @@ class _RecordingReportsScreenState extends State<RecordingReportsScreen> {
   );
 }
 
-enum _ReportAction { rename, note, reanalyze, delete }
+enum _ReportAction { rename, note, reanalyze, reanalyzeSolo, delete }
 
 class RecordingReportScreen extends StatefulWidget {
   const RecordingReportScreen({super.key, required this.source});
@@ -135,9 +136,7 @@ class _RecordingReportScreenState extends State<RecordingReportScreen> {
         widget.source.id ?? await controller.reportForPath(widget.source.path!);
     final store = controller.reports!.store;
     final existing = await store.read(id);
-    if (existing == null ||
-        existing.analysis.algorithmVersion >=
-            RecordingReportAnalysis.currentAlgorithmVersion) {
+    if (existing == null || !existing.analysis.needsReanalysis) {
       return existing;
     }
     final path = controller.audioPathForReport(existing.summary.audioName);
@@ -163,9 +162,13 @@ class _RecordingReportScreenState extends State<RecordingReportScreen> {
     final controller = context.read<PitchTraceController>();
     final store = controller.reports!.store;
     final path = controller.audioPathForReport(summary.audioName);
-    if (action == _ReportAction.reanalyze) {
+    if (action == _ReportAction.reanalyze ||
+        action == _ReportAction.reanalyzeSolo) {
       if (path == null) return;
-      final updated = controller.reanalyzeReport(path);
+      final updated = controller.reanalyzeReport(
+        path,
+        useStereoMelody: action != _ReportAction.reanalyzeSolo,
+      );
       setState(
         () => _report = updated.then((_) => store.read(summary.id)).catchError((
           Object _,
@@ -266,11 +269,17 @@ class _RecordingReportScreenState extends State<RecordingReportScreen> {
                   if (context.read<PitchTraceController>().audioPathForReport(
                         report.summary.audioName,
                       ) !=
-                      null)
+                      null) ...[
                     const PopupMenuItem(
                       value: _ReportAction.reanalyze,
                       child: Text('重新分析整段录音'),
                     ),
+                    if (report.analysis.usesStereoMelody)
+                      const PopupMenuItem(
+                        value: _ReportAction.reanalyzeSolo,
+                        child: Text('按独奏重新分析'),
+                      ),
+                  ],
                   const PopupMenuItem(
                     value: _ReportAction.delete,
                     child: Text('删除报告'),
@@ -309,6 +318,16 @@ class _ReportGridState extends State<_ReportGrid>
   @override
   String? get audioName => widget.report.summary.audioName;
 
+  void _openPerformance() {
+    _stopBeforeNavigation();
+    Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => RecordingPerformanceScreen(report: widget.report),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final report = widget.report;
@@ -320,6 +339,7 @@ class _ReportGridState extends State<_ReportGrid>
     final path = _audioPath;
     final performance = report.analysis.performanceRanges;
     final filtersToFlute = report.analysis.filtersToFlute;
+    final stereo = report.analysis.usesStereoMelody;
     final performanceDuration = performance.fold(
       0,
       (sum, range) => sum + range.endMs - range.startMs,
@@ -368,7 +388,7 @@ class _ReportGridState extends State<_ReportGrid>
                         _listenButton(
                           path,
                           1,
-                          '${filtersToFlute ? '只听长笛' : '去空白回听'} · '
+                          '${stereo ? '回听长笛乐句' : (filtersToFlute ? '只听长笛' : '去空白回听')} · '
                           '${_time(performanceDuration, fractional: true)}',
                           ranges: performance,
                           fadeEdges: !filtersToFlute,
@@ -379,20 +399,18 @@ class _ReportGridState extends State<_ReportGrid>
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.graphic_eq),
-                  title: const Text('演奏回放'),
-                  subtitle: const Text('在原录音上选段、微调和循环'),
+                  title: Text(stereo ? '连续音高轨迹' : '演奏回放'),
+                  subtitle: Text(
+                    stereo ? '双声道伴奏分析 · 在原录音上选段和循环' : '在原录音上选段、微调和循环',
+                  ),
                   trailing: const Icon(Icons.chevron_right),
-                  onTap: () {
-                    _stopBeforeNavigation();
-                    Navigator.push<void>(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) =>
-                            RecordingPerformanceScreen(report: report),
-                      ),
-                    );
-                  },
+                  onTap: _openPerformance,
                 ),
+                if (report.analysis.melodyTrack.isNotEmpty)
+                  MelodyOverview(
+                    analysis: report.analysis,
+                    onTap: _openPerformance,
+                  ),
                 if (report.analysis.timeline.isNotEmpty &&
                     (!filtersToFlute || performance.isNotEmpty)) ...[
                   const SizedBox(height: 12),
@@ -434,8 +452,7 @@ class _ReportGridState extends State<_ReportGrid>
                       );
                     },
                   ),
-                ] else if (report.analysis.algorithmVersion <
-                    RecordingReportAnalysis.currentAlgorithmVersion)
+                ] else if (report.analysis.needsReanalysis)
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
                     child: Text(

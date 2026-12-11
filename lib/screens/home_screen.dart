@@ -60,15 +60,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     try {
       if (controller.isTimerRunning) {
-        final savedSeconds = await controller.stopTimerAndSave();
-        if (!context.mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              '已记录本次练习：${AppDateUtils.formatDuration(savedSeconds)}',
-            ),
-          ),
-        );
+        await controller.stopTimerAndSave();
       } else {
         await controller.startTimer();
       }

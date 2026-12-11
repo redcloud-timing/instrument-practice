@@ -84,11 +84,15 @@ class PitchTraceController extends ChangeNotifier {
     );
   }
 
-  Future<void> reanalyzeReport(String path) async {
+  Future<void> reanalyzeReport(
+    String path, {
+    bool useStereoMelody = true,
+  }) async {
     final recording = _recordings.firstWhere((item) => item.path == path);
     await reports!.refreshReport(
       recording,
       _reportSettings(atRecording: false),
+      useStereoMelody: useStereoMelody,
     );
     reportRevision++;
     if (hasListeners) notifyListeners();

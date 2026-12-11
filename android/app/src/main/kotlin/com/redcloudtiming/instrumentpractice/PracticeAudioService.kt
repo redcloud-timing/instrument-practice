@@ -16,7 +16,9 @@ abstract class PracticeAudioService : Service() {
 
     final override fun onBind(intent: Intent?): IBinder? = null
 
-    protected fun showStatus(id: Int, type: Int, title: String, status: String, icon: Int) {
+    protected fun showStatus(
+        id: Int, type: Int, title: String, status: String, icon: Int, action: Notification.Action? = null
+    ) {
         val channelId = "practice_audio"
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -32,6 +34,7 @@ abstract class PracticeAudioService : Service() {
                 Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             ), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        if (action != null) builder.addAction(action)
         val notification = builder.setSmallIcon(icon)
             .setContentTitle(title).setContentText(status).setContentIntent(openApp)
             .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false).build()

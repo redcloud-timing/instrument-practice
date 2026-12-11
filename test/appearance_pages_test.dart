@@ -18,7 +18,10 @@ import 'package:flute_practice/controllers/theme_controller.dart';
 import 'package:flute_practice/main.dart';
 import 'package:flute_practice/models/library_item.dart';
 import 'package:flute_practice/screens/home_screen.dart';
+import 'package:flute_practice/screens/metronome/beat_board.dart';
 import 'package:flute_practice/screens/metronome/control_panel.dart';
+import 'package:flute_practice/screens/metronome/sheets.dart';
+import 'package:flute_practice/screens/metronome_screen.dart';
 import 'package:flute_practice/services/database_service.dart';
 import 'package:flute_practice/services/reference_piano_service.dart';
 import 'package:flute_practice/utils/app_date_utils.dart';
@@ -75,7 +78,7 @@ void main() {
     )..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
   });
 
-  testWidgets('metronome uses one square for each beat and wide BPM targets', (
+  testWidgets('metronome has four toolbar icons and wide BPM targets', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(320, 640);
@@ -103,6 +106,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.byType(IconButton), findsNWidgets(4));
     final squares = find.byWidgetPredicate(
       (widget) =>
           widget.key is ValueKey<String> &&
@@ -127,6 +131,82 @@ void main() {
     await tester.pump();
     expect(metronome.bpm, bpm);
     await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    metronome.dispose();
+  });
+
+  testWidgets('metronome keeps subdivision and ramp controls usable at 320dp', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 540);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final sound = MockMetronomeSoundService();
+    final metronome = MetronomeController(MockDatabaseService(), sound);
+    await metronome.init();
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: metronome,
+        child: const MaterialApp(home: Scaffold(body: MetronomeScreen())),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('TAP'), findsNothing);
+    expect(find.text('阶梯升速'), findsNothing);
+    final addSubdivision = find.byTooltip('增加细分').first;
+    final firstBeat = find.widgetWithText(EditableDot, '1');
+    expect(tester.getSize(addSubdivision), const Size.square(36));
+    expect(
+      tester.getCenter(addSubdivision).dy - tester.getCenter(firstBeat).dy,
+      lessThan(48),
+    );
+    await tester.tap(addSubdivision);
+    await tester.pumpAndSettle();
+    expect(metronome.subdivisionCountForBeat(0), 1);
+
+    await tester.tap(find.text('80'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BpmKeypadSheet), findsOneWidget);
+    final tap = tester.getCenter(find.text('TAP'));
+    final zero = tester.getCenter(find.text('0'));
+    expect(tap.dy, zero.dy);
+    expect(tap.dx, lessThan(zero.dx));
+
+    await tester.tap(find.text('阶梯升速'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TempoRampSheet), findsOneWidget);
+    expect(find.text('TAP'), findsNothing);
+    expect(find.byType(BackButton), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(TempoRampSheet), findsNothing);
+    expect(find.byType(BpmKeypadSheet), findsOneWidget);
+
+    await tester.tap(find.text('阶梯升速'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).at(1), '50');
+    await tester.tap(find.text('开始升速'));
+    await tester.pumpAndSettle();
+    expect(find.text('目标 BPM 需高于起始 BPM'), findsOneWidget);
+    await tester.enterText(find.byType(TextFormField).at(1), '77');
+    await tester.tap(find.text('开始升速'));
+    await tester.pumpAndSettle();
+    expect(sound.pattern.ramp?.settings.targetBpm, 77);
+    expect(find.byType(TempoRampSheet), findsNothing);
+    expect(find.byType(BpmKeypadSheet), findsNothing);
+    expect(find.text('升速中 · 目标 77 BPM'), findsOneWidget);
+
+    await tester.tap(find.text('60'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('阶梯升速'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('停止升速'));
+    await tester.pumpAndSettle();
+    expect(metronome.isRunning, isTrue);
+    expect(find.byType(BpmKeypadSheet), findsNothing);
+    expect(find.text('升速中 · 目标 77 BPM'), findsNothing);
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     metronome.dispose();
   });
@@ -258,6 +338,27 @@ void main() {
               boundary,
               'shell-${['home', 'metronome', 'library', 'pitch'][index]}-${brightness.name}$suffix',
             );
+            if (index == 1 &&
+                const bool.fromEnvironment('UPDATE_THEME_PREVIEWS')) {
+              await tester.tap(find.text('80'));
+              await tester.pumpAndSettle();
+              await _savePreview(
+                tester,
+                boundary,
+                'metronome-bpm-${brightness.name}$suffix',
+              );
+              await tester.tap(find.text('阶梯升速'));
+              await tester.pumpAndSettle();
+              await _savePreview(
+                tester,
+                boundary,
+                'metronome-ramp-${brightness.name}$suffix',
+              );
+              await tester.binding.handlePopRoute();
+              await tester.pumpAndSettle();
+              await tester.binding.handlePopRoute();
+              await tester.pumpAndSettle();
+            }
           }
           await tester.tap(find.byTooltip('AI'));
           await tester.pumpAndSettle();

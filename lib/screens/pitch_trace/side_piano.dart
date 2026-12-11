@@ -5,6 +5,26 @@ import 'package:flutter/material.dart';
 import '../../models/pitch_reading.dart';
 import 'pitch_viewport.dart';
 
+enum PianoMode {
+  single('单音', []),
+  major('大三和弦', [4, 7]),
+  minor('小三和弦', [3, 7]);
+
+  const PianoMode(this.label, this.intervals);
+
+  final String label;
+  final List<int> intervals;
+
+  Iterable<int> notesFor(int root) sync* {
+    yield root;
+    for (final interval in intervals) {
+      final midi = root + interval;
+      // Keep the touched key and bring any note above C8 down an octave.
+      yield midi <= 108 ? midi : midi - 12;
+    }
+  }
+}
+
 /// 琴键与曲线共享半音中心；白键全宽、黑键叠在靠左的部分。
 class PianoKeyGeometry {
   const PianoKeyGeometry(this.viewport, this.size);
@@ -63,15 +83,15 @@ class SidePiano extends StatefulWidget {
   const SidePiano({
     super.key,
     required this.viewport,
-    required this.onNoteOn,
-    required this.onNoteOff,
+    required this.onNotesChanged,
+    this.mode = PianoMode.single,
     this.highlightedMidi,
     this.isLoading = false,
     this.enabled = true,
   });
   final PitchViewport viewport;
-  final ValueChanged<int> onNoteOn;
-  final ValueChanged<int> onNoteOff;
+  final void Function(Set<int> pressed, Set<int> released) onNotesChanged;
+  final PianoMode mode;
   final int? highlightedMidi;
   final bool isLoading;
   final bool enabled;
@@ -87,54 +107,59 @@ class _SidePianoState extends State<SidePiano> {
 
   bool get _canPlay => widget.enabled && !widget.isLoading;
 
+  Set<int> _heldNotes(PianoMode mode) =>
+      _touches.values.whereType<int>().expand(mode.notesFor).toSet();
+
   @override
   void initState() {
     super.initState();
-    _lifecycle = AppLifecycleListener(onInactive: () => setState(_releaseAll));
+    _lifecycle = AppLifecycleListener(
+      onInactive: () => setState(() => _releaseAll(widget.mode)),
+    );
   }
 
   @override
   void didUpdateWidget(covariant SidePiano oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!_canPlay ||
+        oldWidget.mode != widget.mode ||
         oldWidget.viewport.minMidi != widget.viewport.minMidi ||
         oldWidget.viewport.maxMidi != widget.viewport.maxMidi) {
-      _releaseAll();
+      _releaseAll(oldWidget.mode);
     }
   }
 
   void _move(int pointer, int? midi) {
-    final previous = _touches[pointer];
-    if (previous == midi && _touches.containsKey(pointer)) return;
-    final alreadyHeld = _touches.containsValue(midi);
-    setState(() => _touches[pointer] = midi);
-    _stopIfReleased(previous);
-    if (midi != null && !alreadyHeld) widget.onNoteOn(midi);
-  }
-
-  void _stopIfReleased(int? midi) {
-    if (midi != null && !_touches.containsValue(midi)) widget.onNoteOff(midi);
+    if (_touches[pointer] == midi && _touches.containsKey(pointer)) return;
+    _updateTouches(() => _touches[pointer] = midi);
   }
 
   void _release(int pointer) {
     if (!_touches.containsKey(pointer)) return;
-    final midi = _touches[pointer];
-    setState(() => _touches.remove(pointer));
-    _stopIfReleased(midi);
+    _updateTouches(() => _touches.remove(pointer));
   }
 
-  void _releaseAll() {
-    final notes = _touches.values.whereType<int>().toSet();
-    _touches.clear();
-    for (final midi in notes) {
-      widget.onNoteOff(midi);
+  void _updateTouches(VoidCallback update) {
+    final before = _heldNotes(widget.mode);
+    setState(update);
+    final after = _heldNotes(widget.mode);
+    final pressed = after.difference(before);
+    final released = before.difference(after);
+    if (pressed.isNotEmpty || released.isNotEmpty) {
+      widget.onNotesChanged(pressed, released);
     }
+  }
+
+  void _releaseAll(PianoMode mode) {
+    final notes = _heldNotes(mode);
+    _touches.clear();
+    if (notes.isNotEmpty) widget.onNotesChanged(const {}, notes);
   }
 
   @override
   void dispose() {
     _lifecycle.dispose();
-    _releaseAll();
+    _releaseAll(widget.mode);
     super.dispose();
   }
 
@@ -164,7 +189,7 @@ class _SidePianoState extends State<SidePiano> {
                 child: CustomPaint(
                   painter: _PianoPainter(
                     geometry: geometry,
-                    pressed: _touches.values.whereType<int>().toSet(),
+                    pressed: _heldNotes(widget.mode),
                     highlightedMidi: widget.highlightedMidi,
                     colorScheme: Theme.of(context).colorScheme,
                     textStyle:

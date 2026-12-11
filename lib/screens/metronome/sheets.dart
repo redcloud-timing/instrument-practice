@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../controllers/metronome_controller.dart';
 import '../../models/metronome_preset.dart';
+import '../../models/metronome_ramp.dart';
 
 class BpmKeypadSheet extends StatefulWidget {
   const BpmKeypadSheet({super.key});
@@ -14,23 +16,49 @@ class BpmKeypadSheet extends StatefulWidget {
 }
 
 class _BpmKeypadSheetState extends State<BpmKeypadSheet> {
-  late String _digits;
+  String _digits = '';
+  bool _showRamp = false;
 
   @override
-  void initState() {
-    super.initState();
-    _digits = '';
-  }
+  Widget build(BuildContext context) => PopScope<void>(
+    canPop: !_showRamp,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop && _showRamp) _showKeypad();
+    },
+    child: _showRamp ? TempoRampSheet(onBack: _showKeypad) : _keypad(context),
+  );
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _keypad(BuildContext context) {
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text('BPM', style: Theme.of(context).textTheme.titleLarge),
+            Row(
+              children: [
+                const Spacer(),
+                Text('BPM', style: Theme.of(context).textTheme.titleLarge),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: () => setState(() => _showRamp = true),
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsetsDirectional.only(start: 4),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(child: Text('阶梯升速')),
+                          Icon(Icons.chevron_right, size: 18),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
             const SizedBox(height: 12),
             Container(
               height: 54,
@@ -112,6 +140,11 @@ class _BpmKeypadSheetState extends State<BpmKeypadSheet> {
     });
   }
 
+  void _showKeypad() {
+    FocusScope.of(context).unfocus();
+    setState(() => _showRamp = false);
+  }
+
   void _submit() {
     final value = int.tryParse(_digits);
     if (value != null) {
@@ -141,6 +174,132 @@ class KeypadButton extends StatelessWidget {
         child: icon == null
             ? Text(label!, style: Theme.of(context).textTheme.titleLarge)
             : Icon(icon),
+      ),
+    );
+  }
+}
+
+class TempoRampSheet extends StatefulWidget {
+  const TempoRampSheet({super.key, required this.onBack});
+
+  final VoidCallback onBack;
+
+  @override
+  State<TempoRampSheet> createState() => _TempoRampSheetState();
+}
+
+class _TempoRampSheetState extends State<TempoRampSheet> {
+  final _form = GlobalKey<FormState>();
+  late final TextEditingController _start;
+  late final TextEditingController _target;
+  late final TextEditingController _step;
+  late final TextEditingController _bars;
+
+  @override
+  void initState() {
+    super.initState();
+    final settings = context.read<MetronomeController>().rampSettings;
+    _start = TextEditingController(text: '${settings.startBpm}');
+    _target = TextEditingController(text: '${settings.targetBpm}');
+    _step = TextEditingController(text: '${settings.stepBpm}');
+    _bars = TextEditingController(text: '${settings.barsPerStep}');
+  }
+
+  @override
+  void dispose() {
+    _start.dispose();
+    _target.dispose();
+    _step.dispose();
+    _bars.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = context.watch<MetronomeController>();
+    return SheetScaffold(
+      title: '阶梯升速',
+      onBack: widget.onBack,
+      child: Form(
+        key: _form,
+        child: Column(
+          children: [
+            _numberField(
+              _start,
+              '起始 BPM',
+              MetronomeController.minBpm,
+              MetronomeController.maxBpm - 1,
+            ),
+            _numberField(
+              _target,
+              '目标 BPM',
+              MetronomeController.minBpm + 1,
+              MetronomeController.maxBpm,
+              aboveStart: true,
+            ),
+            _numberField(_step, '每次增加的 BPM', 1, MetronomeController.maxBpm),
+            _numberField(_bars, '每隔几个小节', 1, MetronomeRamp.maxBarsPerStep),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: () {
+                  if (!_form.currentState!.validate()) return;
+                  controller.startRamp(
+                    MetronomeRamp(
+                      startBpm: int.parse(_start.text),
+                      targetBpm: int.parse(_target.text),
+                      stepBpm: int.parse(_step.text),
+                      barsPerStep: int.parse(_bars.text),
+                    ),
+                  );
+                  Navigator.pop(context);
+                },
+                child: Text(controller.isRunning ? '下个小节开始升速' : '开始升速'),
+              ),
+            ),
+            if (controller.hasActiveRamp)
+              TextButton(
+                onPressed: () {
+                  controller.stopRamp();
+                  Navigator.pop(context);
+                },
+                child: const Text('停止升速'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _numberField(
+    TextEditingController controller,
+    String label,
+    int min,
+    int max, {
+    bool aboveStart = false,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: TextFormField(
+        controller: controller,
+        decoration: InputDecoration(labelText: label),
+        keyboardType: TextInputType.number,
+        textInputAction: TextInputAction.next,
+        inputFormatters: [
+          FilteringTextInputFormatter.digitsOnly,
+          LengthLimitingTextInputFormatter(3),
+        ],
+        validator: (text) {
+          final value = int.tryParse(text ?? '');
+          if (value == null || value < min || value > max) {
+            return '请输入 $min–$max';
+          }
+          final start = int.tryParse(_start.text);
+          if (aboveStart && start != null && value <= start) {
+            return '目标 BPM 需高于起始 BPM';
+          }
+          return null;
+        },
       ),
     );
   }
@@ -433,13 +592,20 @@ class SoundSheet extends StatelessWidget {
 }
 
 class SheetScaffold extends StatelessWidget {
-  const SheetScaffold({super.key, required this.title, required this.child});
+  const SheetScaffold({
+    super.key,
+    required this.title,
+    required this.child,
+    this.onBack,
+  });
 
   final String title;
   final Widget child;
+  final VoidCallback? onBack;
 
   @override
   Widget build(BuildContext context) {
+    final heading = Text(title, style: Theme.of(context).textTheme.titleLarge);
     return SafeArea(
       child: SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(
@@ -452,7 +618,15 @@ class SheetScaffold extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(title, style: Theme.of(context).textTheme.titleLarge),
+            if (onBack case final back?)
+              Row(
+                children: [
+                  BackButton(onPressed: back),
+                  heading,
+                ],
+              )
+            else
+              heading,
             const SizedBox(height: 16),
             child,
           ],

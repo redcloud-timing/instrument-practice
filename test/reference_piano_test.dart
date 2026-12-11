@@ -45,9 +45,14 @@ class FakePianoService extends ReferencePianoService {
   }
 
   @override
-  Future<void> noteOn(int midi, double referenceA4Hz) async {
-    if (failPlay) throw Exception('play failed');
-    played.add((midi, referenceA4Hz));
+  Future<void> changeNotes({
+    Set<int> pressed = const {},
+    Set<int> released = const {},
+    required double referenceA4Hz,
+    double gain = 1,
+  }) async {
+    if (failPlay && pressed.isNotEmpty) throw Exception('play failed');
+    played.addAll(pressed.map((midi) => (midi, referenceA4Hz)));
   }
 
   @override
@@ -148,10 +153,10 @@ void main() {
     service.fail = false;
     await piano.toggle();
     expect(piano.isReady, isTrue);
-    await piano.noteOn(69, 442);
+    await piano.changeNotes(pressed: {69}, referenceA4Hz: 442);
     expect(service.played, [(69, 442.0)]);
     await piano.toggle();
-    await piano.noteOn(69, 440);
+    await piano.changeNotes(pressed: {69}, referenceA4Hz: 440);
     expect(service.played.length, 1);
     expect(service.stops, 1);
     expect(await db.getSetting(AppConstants.referencePianoKey), 'false');
@@ -163,14 +168,14 @@ void main() {
     final piano = ReferencePianoController(MockDatabaseService(), service);
     await piano.toggle();
     service.failPlay = true;
-    await piano.noteOn(69, 440);
+    await piano.changeNotes(pressed: {69}, referenceA4Hz: 440);
     expect(piano.isReady, isFalse);
     expect(piano.errorMessage, isNotNull);
     await piano.toggle();
     service.failPlay = false;
     await piano.toggle();
     expect(service.loads, 2);
-    await piano.noteOn(69, 440);
+    await piano.changeNotes(pressed: {69}, referenceA4Hz: 440);
     expect(service.played, [(69, 440.0)]);
     piano.dispose();
   });
@@ -210,35 +215,53 @@ void main() {
       ),
     );
     final service = ReferencePianoService();
-    final cancelledByStop = service.noteOn(72, 440);
+    final cancelledByStop = service.changeNotes(
+      pressed: {72},
+      referenceA4Hz: 440,
+    );
     await loadingStarted.future;
     await service.stopAll();
-    final cancelledByRelease = service.noteOn(69, 438);
-    await service.noteOff(69);
-    final pressedAgain = service.noteOn(69, 442);
+    final cancelledByRelease = service.changeNotes(
+      pressed: {69},
+      referenceA4Hz: 438,
+    );
+    await service.changeNotes(released: {69}, referenceA4Hz: 440);
+    final pressedAgain = service.changeNotes(pressed: {69}, referenceA4Hz: 442);
     loaded.complete();
     await Future.wait([cancelledByStop, cancelledByRelease, pressedAgain]);
     expect(calls.map((c) => c.method), [
       'load',
       'stopAll',
-      'noteOff',
-      'noteOn',
+      'changeNotes',
+      'changeNotes',
     ]);
-    final args = calls.last.arguments as Map;
+    Map lastArguments() => calls.last.arguments as Map;
+    List lastPressed() => lastArguments()['pressed'] as List;
+    final args = lastPressed().single as Map;
     expect(args['midi'], 69);
     final sample = readBank().noteFor(69, 442).sample;
     expect((args['rate'] as double) * sample.frequencyHz, closeTo(442, .00001));
     // Adjacent keys share a sample, so the bridge must preserve the MIDI identity.
-    await service.noteOn(70, 442);
-    expect(calls.last.arguments['asset'], args['asset']);
-    expect(calls.last.arguments['midi'], 70);
-    await service.noteOff(69);
-    expect(calls.last.method, 'noteOff');
-    expect(calls.last.arguments, {'midi': 69});
-    final tapOn = service.noteOn(69, 440);
-    final tapOff = service.noteOff(69);
+    await service.changeNotes(pressed: {70}, referenceA4Hz: 442);
+    expect(lastPressed().single['asset'], args['asset']);
+    expect(lastPressed().single['midi'], 70);
+    final tapOn = service.changeNotes(pressed: {69}, referenceA4Hz: 440);
+    final tapOff = service.changeNotes(released: {69}, referenceA4Hz: 440);
     await Future.wait([tapOn, tapOff]);
-    expect(calls.reversed.take(2).map((c) => c.method), ['noteOff', 'noteOn']);
+    expect(calls[calls.length - 2].arguments['pressed'].single['midi'], 69);
+    expect(lastPressed(), isEmpty);
+    expect(lastArguments()['released'], [69]);
+    final beforeChord = calls.length;
+    await service.changeNotes(
+      pressed: {60, 64, 67},
+      released: {70},
+      referenceA4Hz: 440,
+      gain: .55,
+    );
+    expect(calls.length, beforeChord + 1);
+    expect(lastPressed().map((note) => note['midi']), [60, 64, 67]);
+    expect(lastArguments()['released'], [70]);
+    expect(lastArguments()['gain'], .55);
     await service.release();
   });
 
@@ -262,6 +285,12 @@ void main() {
     expect(extreme.noteAt(const Offset(60, 25)), 108);
   });
 
+  test('三和弦覆盖完整键盘，最高琴键保留根音和三种音级', () {
+    expect(PianoMode.major.notesFor(21), [21, 25, 28]);
+    expect(PianoMode.major.notesFor(108), [108, 100, 103]);
+    expect(PianoMode.minor.notesFor(108), [108, 99, 103]);
+  });
+
   testWidgets('长按、滑奏、和弦与松键分别控制每个音', (tester) async {
     final events = <String>[];
     await tester.pumpWidget(
@@ -272,8 +301,10 @@ void main() {
             height: 600,
             child: SidePiano(
               viewport: const PitchViewport(minMidi: 60, maxMidi: 84),
-              onNoteOn: (midi) => events.add('on $midi'),
-              onNoteOff: (midi) => events.add('off $midi'),
+              onNotesChanged: (pressed, released) {
+                events.addAll(released.map((midi) => 'off $midi'));
+                events.addAll(pressed.map((midi) => 'on $midi'));
+              },
             ),
           ),
         ),
@@ -316,8 +347,10 @@ void main() {
           child: SidePiano(
             viewport: const PitchViewport(minMidi: 60, maxMidi: 84),
             enabled: enabled,
-            onNoteOn: (midi) => events.add('on $midi'),
-            onNoteOff: (midi) => events.add('off $midi'),
+            onNotesChanged: (pressed, released) {
+              events.addAll(released.map((midi) => 'off $midi'));
+              events.addAll(pressed.map((midi) => 'on $midi'));
+            },
           ),
         ),
       ),
@@ -340,6 +373,50 @@ void main() {
     await second.moveBy(const Offset(0, -50));
     await second.up();
     expect(events, ['on 69', 'off 69']);
+  });
+
+  testWidgets('单指触发三和弦，共同音按住时保留，切换模式清除旧触键', (tester) async {
+    final events = <(Set<int>, Set<int>)>[];
+    const viewport = PitchViewport(minMidi: 60, maxMidi: 84);
+    Widget piano(PianoMode mode) => MaterialApp(
+      home: Center(
+        child: SizedBox(
+          width: 64,
+          height: 600,
+          child: SidePiano(
+            viewport: viewport,
+            mode: mode,
+            onNotesChanged: (pressed, released) =>
+                events.add((pressed, released)),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(piano(PianoMode.major));
+    final origin = tester.getTopLeft(find.byType(SidePiano));
+    Offset key(int midi) =>
+        origin + Offset(10, viewport.yForMidi(midi.toDouble(), 600));
+
+    final first = await tester.startGesture(key(60), pointer: 1);
+    expect(events.last.$1, {60, 64, 67});
+    final second = await tester.startGesture(key(64), pointer: 2);
+    expect(events.last.$1, {68, 71});
+    await first.up();
+    expect(events.last.$2, {60, 67});
+
+    await tester.pumpWidget(piano(PianoMode.minor));
+    expect(events.last.$2, {64, 68, 71});
+    await second.moveTo(key(63));
+    await second.up();
+    expect(events, hasLength(4));
+
+    final third = await tester.startGesture(key(61), pointer: 3);
+    expect(events.last.$1, {61, 64, 68});
+    await third.moveTo(key(63));
+    expect(events.last.$1, {63, 66, 70});
+    expect(events.last.$2, {61, 64, 68});
+    await third.cancel();
+    expect(events.last.$2, {63, 66, 70});
   });
 
   testWidgets(
@@ -607,6 +684,15 @@ void main() {
       await tester.tap(toggle);
       await tester.pumpAndSettle();
       expect(find.byType(SidePiano), findsOneWidget);
+      PianoMode selectedMode() =>
+          tester.widget<SidePiano>(find.byType(SidePiano)).mode;
+      expect(selectedMode(), PianoMode.single);
+      await tester.tap(find.text('大三和弦'));
+      await tester.pumpAndSettle();
+      expect(selectedMode(), PianoMode.major);
+      await tester.tap(find.text('小三和弦'));
+      await tester.pumpAndSettle();
+      expect(selectedMode(), PianoMode.minor);
       PitchCanvasPainter painter() => tester
           .widgetList<CustomPaint>(find.byType(CustomPaint))
           .map((w) => w.painter)

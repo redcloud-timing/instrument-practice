@@ -8,6 +8,7 @@ import 'package:flute_practice/models/pitch_trace_recording.dart';
 import 'package:flute_practice/models/recording_performance.dart';
 import 'package:flute_practice/models/recording_report.dart';
 import 'package:flute_practice/routes/app_router.dart';
+import 'package:flute_practice/screens/pitch_trace/melody_overview.dart';
 import 'package:flute_practice/screens/pitch_trace/recording_report_screen.dart';
 import 'package:flute_practice/screens/pitch_trace/recordings_sheet.dart';
 import 'package:flute_practice/services/database_service.dart';
@@ -97,6 +98,94 @@ void main() {
     expect(performance.firstNoteEndingAfter(1500), 1);
     expect(performance.firstNoteEndingAfter(3500), 2);
     expect(performance.firstNoteEndingAfter(7500), 3);
+  });
+
+  test('stereo melody survives note grouping and report serialization', () {
+    final pitches = Float64List(100);
+    for (var i = 10; i < 82; i++) {
+      if (i >= 60 && i < 70) continue;
+      pitches[i] = i < 25 ? 77.1 : (i < 31 ? 79.15 : 80.2);
+    }
+    final generated = analyzeRecordingMelody(pitches, 5, 500, _settings);
+    final saved = RecordingReportAnalysis.fromJson(
+      jsonDecode(jsonEncode(generated.toJson())) as Map<String, dynamic>,
+    );
+    expect(saved.usesStereoMelody, isTrue);
+    expect(saved.notes.map((note) => note.midi), [77, 79, 80]);
+    expect(saved.melodyTrack, hasLength(2));
+    final first = saved.melodyTrack.first;
+    expect(first.take(2), [50, 7710]);
+    expect(first.skip(30).take(2), [125, 7915]);
+    expect(first.skip(42).take(2), [155, 8020]);
+    expect(first[first.length - 2], 295);
+    expect(saved.melodyTrack.last.first, 350);
+    expect(RecordingPerformance(saved).firstMelodyRunEndingAt(320), 1);
+    expect(
+      saved.toJson(includeTrajectories: false),
+      isNot(contains('melodyTrack')),
+    );
+  });
+
+  test(
+    'legacy stereo reports are reanalyzed and current solo reports stay valid',
+    () {
+      const notes = <ReportNote>[];
+      expect(
+        const RecordingReportAnalysis(
+          durationMs: 100,
+          notes: notes,
+          algorithmVersion: 6,
+        ).needsReanalysis,
+        isTrue,
+      );
+      expect(
+        const RecordingReportAnalysis(
+          durationMs: 100,
+          notes: notes,
+          algorithmVersion: 5,
+        ).needsReanalysis,
+        isFalse,
+      );
+    },
+  );
+
+  testWidgets('stereo report opens the continuous contour', (tester) async {
+    final database = MockDatabaseService();
+    final pitches = Float64List.fromList(
+      List.generate(180, (i) => i < 100 ? 77.12 : 80.17),
+    );
+    final store = _FakeStore(database)
+      ..analysis = analyzeRecordingMelody(pitches, 5, 900, _settings);
+    final controller = PitchTraceController(
+      database,
+      _FakeAudio(),
+      reports: RecordingReportService(store),
+    );
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: controller,
+        child: const MaterialApp(
+          home: RecordingReportScreen(source: RecordingReportSource.saved(1)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(MelodyOverview), findsOneWidget);
+    await tester.tap(find.text('连续音高轨迹'));
+    await tester.pumpAndSettle();
+    expect(find.text('音高轨迹'), findsOneWidget);
+    final fullView = find.byWidgetPredicate(
+      (widget) => widget is IconButton && widget.tooltip == '查看整曲',
+    );
+    expect(tester.widget<IconButton>(fullView).onPressed, isNull);
+    await tester.tap(find.byTooltip('放大时间轴'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<IconButton>(fullView).onPressed, isNotNull);
+    await tester.tap(fullView);
+    await tester.pumpAndSettle();
+    expect(tester.widget<IconButton>(fullView).onPressed, isNull);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(

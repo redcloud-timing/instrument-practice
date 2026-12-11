@@ -106,13 +106,19 @@ internal object RecordingAudioImport {
         private val output = ShortArray(4096)
         private var buffered = 0
         private var inputRate = 0
+        private var outputChannels = 1
         private var sampleIndex = -1L
         private var nextOutput = 0L
-        private var previous = 0.0
+        private var previousLeft = 0.0
+        private var previousRight = 0.0
 
         fun append(buffer: ByteBuffer, rate: Int, channels: Int, encoding: Int) {
             require(rate > 0 && channels > 0)
             check(inputRate == 0 || inputRate == rate) { "音频中途改变了采样率。" }
+            if (inputRate == 0) {
+                outputChannels = if (channels == 2) 2 else 1
+                wav.setChannels(outputChannels)
+            }
             inputRate = rate
             val bytesPerSample = when (encoding) {
                 AudioFormat.ENCODING_PCM_8BIT -> 1
@@ -126,8 +132,9 @@ internal object RecordingAudioImport {
             check(buffer.remaining() % bytesPerFrame == 0) { "音频样本不完整。" }
             while (buffer.hasRemaining()) {
                 var sum = 0.0
-                repeat(channels) {
-                    sum += when (encoding) {
+                var left = 0.0
+                repeat(channels) { channel ->
+                    val sample = when (encoding) {
                         AudioFormat.ENCODING_PCM_8BIT -> ((buffer.get().toInt() and 255) - 128) * 256.0
                         AudioFormat.ENCODING_PCM_16BIT -> buffer.short.toDouble()
                         AudioFormat.ENCODING_PCM_24BIT_PACKED -> {
@@ -138,22 +145,34 @@ internal object RecordingAudioImport {
                         AudioFormat.ENCODING_PCM_32BIT -> buffer.int / 65536.0
                         else -> buffer.float.toDouble().let { if (it.isFinite()) it * 32768 else 0.0 }
                     }
+                    if (channel == 0) left = sample
+                    sum += sample
                 }
-                addMonoSample(sum / channels)
+                if (outputChannels == 2 && channels == 2) {
+                    addFrame(left, sum - left)
+                } else {
+                    val mono = sum / channels
+                    addFrame(mono, mono)
+                }
             }
         }
 
         // Keep the fractional position across decoder buffers so conversion never loses time at a boundary.
-        private fun addMonoSample(sample: Double) {
+        private fun addFrame(left: Double, right: Double) {
             sampleIndex++
-            if (sampleIndex == 0L) previous = sample
-            val right = sampleIndex * targetRate
-            while (nextOutput <= right) {
-                val mix = 1.0 - (right - nextOutput).toDouble() / targetRate
-                emit(previous + (sample - previous) * mix)
+            if (sampleIndex == 0L) {
+                previousLeft = left
+                previousRight = right
+            }
+            val position = sampleIndex * targetRate
+            while (nextOutput <= position) {
+                val mix = 1.0 - (position - nextOutput).toDouble() / targetRate
+                emit(previousLeft + (left - previousLeft) * mix)
+                if (outputChannels == 2) emit(previousRight + (right - previousRight) * mix)
                 nextOutput += inputRate
             }
-            previous = sample
+            previousLeft = left
+            previousRight = right
         }
 
         private fun emit(sample: Double) {
@@ -166,7 +185,8 @@ internal object RecordingAudioImport {
 
         fun finish() {
             while (nextOutput < (sampleIndex + 1) * targetRate) {
-                emit(previous)
+                emit(previousLeft)
+                if (outputChannels == 2) emit(previousRight)
                 nextOutput += inputRate
             }
             if (buffered > 0) wav.write(output, buffered)

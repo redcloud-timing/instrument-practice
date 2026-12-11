@@ -51,6 +51,7 @@ class ControlPanel extends StatelessWidget {
                     ),
                     IconButton(
                       tooltip: '节拍设置',
+                      onPressed: onPattern,
                       icon: SizedBox(
                         width: 26,
                         child: Wrap(
@@ -74,7 +75,6 @@ class ControlPanel extends StatelessWidget {
                           ],
                         ),
                       ),
-                      onPressed: onPattern,
                     ),
                     ToolButton(
                       tooltip: '音色与反馈',
@@ -85,9 +85,7 @@ class ControlPanel extends StatelessWidget {
                       tooltip: controller.showCometAnimation
                           ? '关闭动画'
                           : '${controller.beatsPerBar} 拍图形',
-                      onPressed: () => context
-                          .read<MetronomeController>()
-                          .toggleCometAnimation(),
+                      onPressed: controller.toggleCometAnimation,
                       icon: SizedBox(
                         width: 22,
                         height: 22,
@@ -105,6 +103,21 @@ class ControlPanel extends StatelessWidget {
                 ),
               ),
               Divider(height: 1, color: colorScheme.outlineVariant),
+              if (controller.hasActiveRamp)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+                  child: Text(
+                    !controller.rampHasStarted
+                        ? '下个小节开始升速'
+                        : controller.bpm >= controller.rampSettings.targetBpm
+                        ? '已达到目标 · ${controller.bpm} BPM'
+                        : '升速中 · 目标 ${controller.rampSettings.targetBpm} BPM',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: colorScheme.primary,
+                    ),
+                  ),
+                ),
               SizedBox(
                 height: 52,
                 child: Row(

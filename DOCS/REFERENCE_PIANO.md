@@ -6,7 +6,8 @@
 - 默认关闭；显示开关存入 SQLite `app_settings.reference_piano_visible_v1`，不升级数据库。
 - 开启后左侧 64dp 为竖向黑白键，替代原 48dp 音名栏。关闭后恢复原画布音名栏。
 - 琴键、网格、音高曲线使用 `PitchViewport` 的同一个半音中心计算（保留原有 `+0.5`）。
-- 按下立即起音。按住时让采样自然衰减，松手立即停掉该音。滑到新键时停掉旧键，触发新键。支持多指同时弹奏，最多 10 路。同一琴键被多根手指按住时，最后一根离开才停音。
+- 钢琴展开后可在时间轴下方切换「单音」「大三和弦」「小三和弦」。和弦模式下，一指按键即可弹出以该音为根音的三和弦，并点亮琴键区内的组成音。最高音区把超出 C8 的组成音下移一个八度，保留手指按下的音。页面新建时默认单音。
+- 按下立即起音，按住时采样自然衰减。滑到新键时立即触发新音，松开的旧音用约 25 毫秒淡出。多指仍可同时触发琴键或和弦，共同音等最后一根手指不再按住它时才淡出。
 - 无录音数据时也可以在曲线区域上下拖动、双指缩放来浏览琴键；键盘区域的触摸不会拖动画布。
 - 播放覆盖 MIDI 21–108（A0–C8）。钢琴展开时画布允许浏览到 A0/C8，麦克风识别范围沿用原设置。
 - 参考音跟随听音的 A4 438–442Hz 设置，不改变真实录音数据。外放钢琴仍可能被麦克风录到。
@@ -36,11 +37,11 @@
 | 模型 | `lib/models/piano_sound_bank.dart` | 验证配置、最近采样选择、按目标音与 A4 计算变速率 |
 | 服务 | `lib/services/reference_piano_service.dart` | 读取配置、注册许可、加载与播放、取消过期音符 |
 | 状态 | `lib/controllers/reference_piano_controller.dart` | 显示开关、加载状态、错误重试、持久化 |
-| 界面 | `lib/screens/pitch_trace/side_piano.dart` | 绘制、触摸、高亮，不知道 Salamander 的文件名 |
+| 界面 | `lib/screens/pitch_trace/side_piano.dart` | 绘制、触摸、三和弦音组和高亮 |
 | 坐标 | `lib/screens/pitch_trace/pitch_viewport.dart` | 与曲线共用的纵坐标规则 |
-| Android | `ReferencePianoPlayer.kt` | 通用 SoundPool 加载/播放/停止/释放，不含琴键名表或音源品牌逻辑 |
+| Android | `ReferencePianoPlayer.kt` | 通用 SoundPool 加载、播放、短淡出、停止和释放 |
 
-原生 channel `flute_practice/reference_piano` 提供 `load(samples: List<String>)`、`noteOn(midi: Int, asset: String, rate: Double)`、`noteOff(midi: Int)`、`stopAll()` 和 `release()`。Flutter 记录每根手指所在的键，通过 MIDI 编号启停声音。Android 按 MIDI 编号管理 SoundPool 流，最多同时播放 10 路。共用采样的不同琴键各有自己的播放流。加载成功后启用琴键，失败或超时可收起再展开重试。
+原生 channel `flute_practice/reference_piano` 提供 `load(samples: List<String>)`、`changeNotes(pressed, released, gain)`、`stopAll()` 和 `release()`。Flutter 将同一次触摸变更的起音与松键放在同一条命令里。`pressed` 包含每个音的 `midi`、`asset` 和 `rate`，`released` 是 MIDI 编号列表。同采样的不同音使用独立播放流。Android 最多分配 32 路给按住的音和淡出的尾音，优先保留按住的音。重新按下同一音使用独立的播放流，旧音按原计划淡出。加载成功后启用琴键，失败或超时可收起再展开重试。
 
 ## 更换步骤（包括备用 Upright Piano KW）
 
@@ -91,7 +92,7 @@ flutter build apk --release
 
 `prepare_reference_piano.py` 是**当前 Salamander 的制作脚本**，固定来源、下载缓存与源文件 SHA-256、处理参数和基频测量；换音源时需要按新来源调整该制作脚本，但运行时的琴键界面/播放模块不用修改。原始下载、处理报告与离线渲染都留在被忽略的 `build/`。`verify_reference_piano.py` 根据实际配置，离线渲染全部 88 键及 A4=438/442Hz，检查基频误差；它不代表手机扬声器/蓝牙播放实测。
 
-测试覆盖音源体积、88 键和 A4 范围、替换音源、加载与播放重试、异步松键、短按事件顺序、黑白键滑奏、和弦独立停音、同键多指、触摸取消及禁用清理，以及 320dp 小屏的深浅主题和录音区布局。
+测试覆盖音源体积、88 键和 A4 范围、替换音源、加载与播放重试、异步松键、短按事件顺序、黑白键滑奏、单指三和弦、共享音与模式切换、同键多指、触摸取消及禁用清理，以及 320dp 小屏的深浅主题和录音区布局。
 
 小屏渲染预览位于 `build/piano_preview_light.png`、`build/piano_preview_dark.png`。这是本地 Flutter widget 渲染；本次不连接或操作用户手机。
 

@@ -49,27 +49,32 @@ class _PerformanceTimelineState extends State<PerformanceTimeline> {
   static const _gutter = 46.0;
 
   final _scroll = ScrollController();
-  var _zoom = 2;
+  late int _zoom;
   var _plotWidth = 0.0;
   var _centered = false;
   bool? _draggingStart;
   var _dragMs = 0.0;
   var _dragScroll = 0.0;
   int? _previousPosition;
-  late final _minMidi = widget.performance.notes.isEmpty
-      ? 60
-      : widget.performance.notes.map((n) => n.midi).reduce(math.min) - 1;
-  late final _maxMidi = widget.performance.notes.isEmpty
-      ? 72
-      : widget.performance.notes.map((n) => n.midi).reduce(math.max) + 1;
+  int get _minMidi => widget.performance.minMidi;
+  int get _maxMidi => widget.performance.maxMidi;
 
-  double get _centerPadding => _centered ? _plotWidth / 2 : 0;
+  bool get _hasMelody => widget.performance.melodyTrack.isNotEmpty;
+  bool get _showingWholeRecording => _zoom < 0;
+  double get _scale => _showingWholeRecording
+      ? (_plotWidth > 0 && widget.performance.durationMs > 0
+            ? _plotWidth / widget.performance.durationMs
+            : _scales.first)
+      : _scales[_zoom];
+  double get _centerPadding =>
+      _centered && !_showingWholeRecording ? _plotWidth / 2 : 0;
   double get _offset =>
       (_scroll.hasClients ? _scroll.offset : 0) - _centerPadding;
 
   @override
   void initState() {
     super.initState();
+    _zoom = _hasMelody ? -1 : 2;
     widget.playhead.addListener(_followPlayhead);
   }
 
@@ -87,8 +92,9 @@ class _PerformanceTimelineState extends State<PerformanceTimeline> {
     final now = widget.playhead.value;
     final previous = _previousPosition;
     _previousPosition = now;
+    if (_showingWholeRecording) return;
     if (!_scroll.hasClients || !_scroll.position.hasContentDimensions) return;
-    final scale = _scales[_zoom];
+    final scale = _scale;
     if (_centered && widget.playing) {
       _jumpTo(now * scale);
       return;
@@ -112,25 +118,39 @@ class _PerformanceTimelineState extends State<PerformanceTimeline> {
   }
 
   void _changeZoom(int step) {
-    final centerMs = (_offset + _plotWidth / 2) / _scales[_zoom];
+    final centerMs = _showingWholeRecording
+        ? widget.playhead.value.toDouble()
+        : (_offset + _plotWidth / 2) / _scale;
     setState(() => _zoom += step);
     _restoreView(centerMs);
   }
 
+  void _showWholeRecording() {
+    setState(() => _zoom = -1);
+    _restoreView(0);
+  }
+
   void _changeFollow(bool centered) {
     if (_centered == centered) return;
-    final centerMs = (_offset + _plotWidth / 2) / _scales[_zoom];
-    setState(() => _centered = centered);
+    final centerMs = _showingWholeRecording
+        ? widget.playhead.value.toDouble()
+        : (_offset + _plotWidth / 2) / _scale;
+    setState(() {
+      _centered = centered;
+      if (_showingWholeRecording) _zoom = 0;
+    });
     _restoreView(centerMs);
   }
 
   void _restoreView(double centerMs) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _scroll.hasClients) {
-        if (_centered && widget.playing) {
+        if (_showingWholeRecording) {
+          _jumpTo(0);
+        } else if (_centered && widget.playing) {
           _followPlayhead(force: true);
         } else {
-          _jumpTo(centerMs * _scales[_zoom] - _plotWidth / 2 + _centerPadding);
+          _jumpTo(centerMs * _scale - _plotWidth / 2 + _centerPadding);
         }
       }
     });
@@ -256,7 +276,6 @@ class _PerformanceTimelineState extends State<PerformanceTimeline> {
 
   @override
   Widget build(BuildContext context) {
-    final scale = _scales[_zoom];
     final colors = Theme.of(context).colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -264,6 +283,12 @@ class _PerformanceTimelineState extends State<PerformanceTimeline> {
         Row(
           children: [
             const Expanded(child: Text('音高轨迹')),
+            if (_hasMelody)
+              IconButton(
+                tooltip: '查看整曲',
+                onPressed: _showingWholeRecording ? null : _showWholeRecording,
+                icon: const Icon(Icons.fit_screen_outlined),
+              ),
             PopupMenuButton<bool>(
               tooltip: '幕布跟随方式',
               initialValue: _centered,
@@ -280,7 +305,9 @@ class _PerformanceTimelineState extends State<PerformanceTimeline> {
             ),
             IconButton(
               tooltip: '缩小时间轴',
-              onPressed: _zoom == 0 ? null : () => _changeZoom(-1),
+              onPressed: _zoom == (_hasMelody ? -1 : 0)
+                  ? null
+                  : () => _changeZoom(-1),
               icon: const Icon(Icons.zoom_out),
             ),
             IconButton(
@@ -296,6 +323,7 @@ class _PerformanceTimelineState extends State<PerformanceTimeline> {
           child: LayoutBuilder(
             builder: (context, constraints) {
               _plotWidth = math.max(0.0, constraints.maxWidth - _gutter);
+              final scale = _scale;
               return DecoratedBox(
                 decoration: BoxDecoration(
                   color: colors.surfaceContainerLow,
@@ -319,6 +347,7 @@ class _PerformanceTimelineState extends State<PerformanceTimeline> {
                             scrollOffset: _offset,
                             gutter: _gutter,
                             scale: scale,
+                            wholeRecording: _showingWholeRecording,
                             minMidi: _minMidi,
                             maxMidi: _maxMidi,
                             colors: colors,
@@ -338,7 +367,9 @@ class _PerformanceTimelineState extends State<PerformanceTimeline> {
                             final time =
                                 (event.localPosition.dx + _offset) / scale;
                             if (event.localPosition.dy >=
-                                laneTop + _TimelinePainter.laneHeight) {
+                                    laneTop + _TimelinePainter.laneHeight ||
+                                (_hasMelody &&
+                                    event.localPosition.dy < laneTop)) {
                               if (time >= 0 &&
                                   time <= widget.performance.durationMs) {
                                 widget.onSeek?.call(time.round());
@@ -367,8 +398,10 @@ class _PerformanceTimelineState extends State<PerformanceTimeline> {
                             child: SizedBox(
                               width: math.max(
                                 _plotWidth,
-                                widget.performance.durationMs * scale +
-                                    (_centered ? _plotWidth : 12),
+                                _showingWholeRecording
+                                    ? _plotWidth
+                                    : widget.performance.durationMs * scale +
+                                          (_centered ? _plotWidth : 12),
                               ),
                             ),
                           ),
@@ -417,6 +450,7 @@ class _TimelinePainter extends CustomPainter {
     required this.scrollOffset,
     required this.gutter,
     required this.scale,
+    required this.wholeRecording,
     required this.minMidi,
     required this.maxMidi,
     required this.colors,
@@ -434,9 +468,12 @@ class _TimelinePainter extends CustomPainter {
   final double scrollOffset;
   final double gutter;
   final double scale;
+  final bool wholeRecording;
   final int minMidi;
   final int maxMidi;
   final ColorScheme colors;
+  Size? _wholePathSize;
+  Path? _wholePath;
 
   double _x(int ms) => gutter + ms * scale - scrollOffset;
 
@@ -483,9 +520,12 @@ class _TimelinePainter extends CustomPainter {
       canvas.drawLine(Offset(gutter, row), Offset(size.width, row), grid);
     }
 
-    final timeStep = scale < .05
+    final baseTimeStep = scale < .05
         ? 5000
         : (scale < .1 ? 2000 : (scale < .3 ? 1000 : 500));
+    final timeStep =
+        (baseTimeStep * math.max(1, (44 / (scale * baseTimeStep)).ceil()))
+            .toInt();
     for (
       var ms = math.max(0, (scrollOffset / scale / timeStep).ceil()) * timeStep;
       ms <= performance.durationMs && _x(ms) < size.width;
@@ -535,6 +575,7 @@ class _TimelinePainter extends CustomPainter {
         Offset(right, lane + laneHeight - 2),
         grid,
       );
+      if (wholeRecording) continue;
       final label = _text(
         reportNoteName(note.midi),
         playing
@@ -555,6 +596,7 @@ class _TimelinePainter extends CustomPainter {
       }
       label.dispose();
 
+      if (performance.melodyTrack.isNotEmpty) continue;
       for (final run in note.source.track) {
         final origin = note.source.startMs;
         if (run.isEmpty ||
@@ -580,6 +622,48 @@ class _TimelinePainter extends CustomPainter {
             canvas.drawLine(previous, point, trace);
           } else if (run.length == 2) {
             trace.color = pitchAccuracyColor(cents, thresholds);
+            canvas.drawCircle(point, 1, trace);
+          }
+          if (time > visibleEnd) break;
+          previous = point;
+        }
+      }
+    }
+
+    final melody = performance.melodyTrack;
+    if (wholeRecording) {
+      if (_wholePathSize != size) {
+        final path = Path();
+        for (final run in melody) {
+          path.moveTo(_x(run[0]), y(run[1] / 100));
+          for (var i = 2; i < run.length; i += 2) {
+            path.lineTo(_x(run[i]), y(run[i + 1] / 100));
+          }
+        }
+        _wholePathSize = size;
+        _wholePath = path;
+      }
+      canvas.drawPath(_wholePath!, trace..color = colors.primary);
+    } else {
+      for (
+        var index = performance.firstMelodyRunEndingAt(visibleStart);
+        index < melody.length && melody[index][0] <= visibleEnd;
+        index++
+      ) {
+        final run = melody[index];
+        final first = math.max(0, _firstTrackPoint(run, visibleStart) - 1);
+        Offset? previous;
+        for (var i = first * 2; i + 1 < run.length; i += 2) {
+          final time = run[i];
+          final midi = run[i + 1] / 100;
+          final point = Offset(_x(time), y(midi));
+          trace.color = pitchAccuracyColor(
+            (midi - midi.round()) * 100,
+            thresholds,
+          );
+          if (previous != null) {
+            canvas.drawLine(previous, point, trace);
+          } else if (run.length == 2) {
             canvas.drawCircle(point, 1, trace);
           }
           if (time > visibleEnd) break;
@@ -674,6 +758,17 @@ class _TimelinePainter extends CustomPainter {
   @override
   SemanticsBuilderCallback get semanticsBuilder => (size) {
     final lane = laneTop(size.height);
+    if (wholeRecording) {
+      return [
+        CustomPainterSemantics(
+          rect: Rect.fromLTRB(gutter, 0, size.width, lane),
+          properties: const SemanticsProperties(
+            label: '整曲音高轨迹',
+            textDirection: TextDirection.ltr,
+          ),
+        ),
+      ];
+    }
     return [
       for (final index in _visibleNotes(size))
         CustomPainterSemantics(
@@ -706,6 +801,7 @@ class _TimelinePainter extends CustomPainter {
       oldDelegate.scrollOffset != scrollOffset ||
       oldDelegate.gutter != gutter ||
       oldDelegate.scale != scale ||
+      oldDelegate.wholeRecording != wholeRecording ||
       oldDelegate.minMidi != minMidi ||
       oldDelegate.maxMidi != maxMidi ||
       oldDelegate.colors != colors;

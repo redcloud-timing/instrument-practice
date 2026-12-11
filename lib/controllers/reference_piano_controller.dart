@@ -62,13 +62,23 @@ class ReferencePianoController extends ChangeNotifier {
     }
   }
 
-  Future<void> noteOn(int midi, double referenceA4Hz) async {
+  Future<void> changeNotes({
+    Set<int> pressed = const {},
+    Set<int> released = const {},
+    required double referenceA4Hz,
+    double gain = 1,
+  }) async {
     if (!visible || !isReady || _disposed) return;
     try {
-      await _service.noteOn(midi, referenceA4Hz);
+      await _service.changeNotes(
+        pressed: pressed,
+        released: released,
+        referenceA4Hz: referenceA4Hz,
+        gain: gain,
+      );
     } catch (error) {
-      if (_disposed) return;
-      debugPrint('Reference piano playback failed: $error');
+      debugPrint('Reference piano note change failed: $error');
+      if (pressed.isEmpty || !isReady || _disposed) return;
       isReady = false;
       await _service.release().catchError((Object releaseError) {
         debugPrint('Reference piano reset failed: $releaseError');
@@ -76,15 +86,6 @@ class ReferencePianoController extends ChangeNotifier {
       if (_disposed) return;
       errorMessage = '钢琴暂时无法发声，请重新打开。';
       notifyListeners();
-    }
-  }
-
-  Future<void> noteOff(int midi) async {
-    if (!isReady || _disposed) return;
-    try {
-      await _service.noteOff(midi);
-    } catch (error) {
-      debugPrint('Reference piano note-off failed: $error');
     }
   }
 

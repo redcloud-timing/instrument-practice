@@ -271,7 +271,11 @@ class _RecordingPerformanceScreenState
     final playing = _state == _PlaybackState.playing;
     final paused = _state == _PlaybackState.paused;
     return Scaffold(
-      appBar: AppBar(title: const Text('演奏回放')),
+      appBar: AppBar(
+        title: Text(
+          widget.report.analysis.usesStereoMelody ? '连续音高轨迹' : '演奏回放',
+        ),
+      ),
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),

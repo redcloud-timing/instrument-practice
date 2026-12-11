@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -12,75 +14,57 @@ class BeatBoardPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final controller = context.watch<MetronomeController>();
     final colorScheme = Theme.of(context).colorScheme;
+    final beatIndex = math.max(0, controller.currentBeat - 1);
+    final subdivisions = controller.subdivisionCountForBeat(beatIndex) + 1;
+    final barPosition =
+        (beatIndex + controller.currentSubdivision / subdivisions) /
+        controller.beatsPerBar;
 
-    return Column(
-      children: [
-        const Spacer(flex: 1),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                controller.selectedPresetName,
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              const SizedBox(height: 24),
-              AnimatedSwitcher(
-                duration: const Duration(milliseconds: 450),
-                switchInCurve: Curves.easeOut,
-                switchOutCurve: Curves.easeIn,
-                transitionBuilder: (child, animation) {
-                  return FadeTransition(
-                    opacity: animation,
-                    child: ScaleTransition(
-                      scale: Tween<double>(
-                        begin: 0.96,
-                        end: 1.0,
-                      ).animate(animation),
-                      child: child,
-                    ),
-                  );
-                },
-                child: BeatBoard(
-                  key: ValueKey(controller.beatsPerBar),
-                  beats: controller.beatPattern,
-                  subdivisionPatterns: controller.subdivisionPatterns,
-                  currentBeat: controller.currentBeat,
-                  currentSubdivision: controller.currentSubdivision,
-                  isRunning: controller.isRunning,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const Spacer(flex: 1),
-        Expanded(
-          flex: 3,
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: constraints.maxHeight),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: AnimatedOpacity(
-              opacity: controller.showCometAnimation ? 1.0 : 0.0,
-              duration: controller.showCometAnimation
-                  ? const Duration(milliseconds: 300)
-                  : const Duration(milliseconds: 400),
-              child: Center(
-                child: AspectRatio(
-                  aspectRatio: 1,
-                  child: CometAnimationArea(
-                    beatCount: controller.beatsPerBar,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  controller.selectedPresetName,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 16),
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 450),
+                  switchInCurve: Curves.easeOut,
+                  switchOutCurve: Curves.easeIn,
+                  child: BeatBoard(
+                    key: ValueKey(controller.beatsPerBar),
+                    beats: controller.beatPattern,
+                    subdivisionPatterns: controller.subdivisionPatterns,
+                    currentBeat: controller.currentBeat,
+                    currentSubdivision: controller.currentSubdivision,
                     isRunning: controller.isRunning,
-                    barDuration: controller.barDuration,
-                    active: controller.showCometAnimation,
-                    color: colorScheme.primary,
                   ),
                 ),
-              ),
+                if (controller.showCometAnimation) ...[
+                  const SizedBox(height: 12),
+                  SizedBox.square(
+                    dimension: math.min(200, constraints.maxHeight * .34),
+                    child: CometAnimationArea(
+                      beatCount: controller.beatsPerBar,
+                      isRunning: controller.isRunning,
+                      barDuration: controller.barDuration,
+                      barPosition: barPosition,
+                      color: colorScheme.primary,
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
         ),
-        const Spacer(flex: 1),
-      ],
+      ),
     );
   }
 }
@@ -91,14 +75,14 @@ class CometAnimationArea extends StatefulWidget {
     required this.beatCount,
     required this.isRunning,
     required this.barDuration,
-    required this.active,
+    required this.barPosition,
     required this.color,
   });
 
   final int beatCount;
   final bool isRunning;
   final Duration barDuration;
-  final bool active;
+  final double barPosition;
   final Color color;
 
   @override
@@ -107,54 +91,43 @@ class CometAnimationArea extends StatefulWidget {
 
 class _CometAnimationAreaState extends State<CometAnimationArea>
     with SingleTickerProviderStateMixin {
-  AnimationController? _animCtrl;
-  Duration _lastBarDuration = Duration.zero;
+  late final AnimationController _animation;
 
   @override
   void initState() {
     super.initState();
-    _animCtrl = AnimationController(vsync: this, duration: widget.barDuration);
-    _lastBarDuration = widget.barDuration;
-    if (widget.active && widget.isRunning) {
-      _animCtrl!.repeat();
-    }
+    _animation = AnimationController(vsync: this, value: widget.barPosition);
+    if (widget.isRunning) _animation.repeat(period: widget.barDuration);
   }
 
   @override
   void didUpdateWidget(covariant CometAnimationArea oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final dur = widget.barDuration;
-    if (dur != _lastBarDuration && dur > Duration.zero) {
-      _lastBarDuration = dur;
-      _animCtrl!.duration = dur;
-    }
-
-    final shouldRun = widget.active && widget.isRunning;
-    final wasRunning = oldWidget.active && oldWidget.isRunning;
-    if (shouldRun && !wasRunning) {
-      _animCtrl!
-        ..value = 0
-        ..repeat();
-    } else if (!shouldRun && wasRunning) {
-      _animCtrl!.stop();
+    if (widget.isRunning &&
+        (!oldWidget.isRunning || widget.barDuration != oldWidget.barDuration)) {
+      _animation
+        ..value = widget.barPosition
+        ..repeat(period: widget.barDuration);
+    } else if (!widget.isRunning && oldWidget.isRunning) {
+      _animation.stop();
     }
   }
 
   @override
   void dispose() {
-    _animCtrl!.dispose();
+    _animation.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: _animCtrl!,
+      animation: _animation,
       builder: (context, child) {
         return CustomPaint(
           painter: CometPainter(
             beatCount: widget.beatCount,
-            progress: _animCtrl!.value,
+            progress: _animation.value,
             color: widget.color,
           ),
         );
@@ -181,6 +154,10 @@ class BeatBoard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final subdivisionRows = subdivisionPatterns.fold<int>(
+      0,
+      (count, row) => math.max(count, row.length),
+    );
     return LayoutBuilder(
       builder: (context, constraints) {
         return SingleChildScrollView(
@@ -199,6 +176,7 @@ class BeatBoard extends StatelessWidget {
                       subdivisionDots: index < subdivisionPatterns.length
                           ? subdivisionPatterns[index]
                           : const [],
+                      subdivisionRows: subdivisionRows,
                       activeBeat: isRunning && currentBeat == index + 1,
                       currentSubdivision: currentBeat == index + 1
                           ? currentSubdivision
@@ -220,6 +198,7 @@ class BeatColumn extends StatelessWidget {
     required this.index,
     required this.type,
     required this.subdivisionDots,
+    required this.subdivisionRows,
     required this.activeBeat,
     required this.currentSubdivision,
   });
@@ -227,6 +206,7 @@ class BeatColumn extends StatelessWidget {
   final int index;
   final BeatType type;
   final List<BeatType> subdivisionDots;
+  final int subdivisionRows;
   final bool activeBeat;
   final int currentSubdivision;
 
@@ -236,36 +216,24 @@ class BeatColumn extends StatelessWidget {
     final hasSubBeats = subBeatCount > 0;
     const buttonAreaHeight = 36.0;
     const mainBeatSize = 28.0;
-    const fixedGapHeight = 240.0;
-    const minusGapHeight = 4.0;
-    const totalHeight =
-        buttonAreaHeight +
-        minusGapHeight +
-        mainBeatSize +
-        fixedGapHeight +
-        buttonAreaHeight;
-
     return SizedBox(
       width: 62,
-      height: totalHeight,
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          SizedBox(
-            height: buttonAreaHeight,
-            child: hasSubBeats
-                ? Align(
-                    alignment: Alignment.bottomCenter,
-                    child: MiniCircleButton(
+          if (subdivisionRows > 0)
+            SizedBox(
+              height: buttonAreaHeight,
+              child: hasSubBeats
+                  ? MiniCircleButton(
                       tooltip: '减少细分',
                       icon: Icons.remove,
                       onTap: () => context
                           .read<MetronomeController>()
                           .removeSubdivisionDotAt(index),
-                    ),
-                  )
-                : null,
-          ),
-          const SizedBox(height: minusGapHeight),
+                    )
+                  : null,
+            ),
           EditableDot(
             size: mainBeatSize,
             type: type,
@@ -273,30 +241,23 @@ class BeatColumn extends StatelessWidget {
             label: '${index + 1}',
             onTap: () => context.read<MetronomeController>().cycleBeatAt(index),
           ),
-          SizedBox(
-            height: fixedGapHeight,
-            child: hasSubBeats
-                ? Column(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                    children: [
-                      for (
-                        var dotIndex = 0;
-                        dotIndex < subBeatCount;
-                        dotIndex++
-                      )
-                        EditableDot(
-                          size: 22,
-                          type: subdivisionDots[dotIndex],
-                          active:
-                              activeBeat && currentSubdivision == dotIndex + 1,
-                          onTap: () => context
-                              .read<MetronomeController>()
-                              .cycleSubdivisionDotAt(index, dotIndex),
-                        ),
-                    ],
-                  )
-                : null,
-          ),
+          for (var dotIndex = 0; dotIndex < subdivisionRows; dotIndex++)
+            SizedBox(
+              height: 28,
+              child: dotIndex < subBeatCount
+                  ? Center(
+                      child: EditableDot(
+                        size: 22,
+                        type: subdivisionDots[dotIndex],
+                        active:
+                            activeBeat && currentSubdivision == dotIndex + 1,
+                        onTap: () => context
+                            .read<MetronomeController>()
+                            .cycleSubdivisionDotAt(index, dotIndex),
+                      ),
+                    )
+                  : null,
+            ),
           SizedBox(
             height: buttonAreaHeight,
             child: Align(

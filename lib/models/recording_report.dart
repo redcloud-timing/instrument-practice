@@ -115,6 +115,7 @@ class RecordingReport {
 
 class RecordingReportAnalysis {
   static const currentAlgorithmVersion = 5;
+  static const stereoAlgorithmVersion = 7;
 
   static const _phraseGapMs = 5000;
   static const _phraseLeadMs = 300;
@@ -126,6 +127,7 @@ class RecordingReportAnalysis {
     this.algorithmVersion = 1,
     this.displayScaleCents = 100,
     this.timeline = const [],
+    this.melodyTrack = const [],
   });
 
   final int durationMs;
@@ -134,7 +136,14 @@ class RecordingReportAnalysis {
   final int displayScaleCents;
   final List<ReportAudioSpan> timeline;
 
+  /// Continuous runs of alternating original time (ms) and absolute MIDI cents.
+  final List<List<int>> melodyTrack;
+
   bool get filtersToFlute => algorithmVersion >= 4;
+  bool get usesStereoMelody => algorithmVersion >= 6;
+  bool get needsReanalysis =>
+      algorithmVersion <
+      (usesStereoMelody ? stereoAlgorithmVersion : currentAlgorithmVersion);
 
   List<ReportPlaybackRange> get performanceRanges {
     if (algorithmVersion < 3) return const [];
@@ -196,6 +205,8 @@ class RecordingReportAnalysis {
     'notes': notes.map((n) => n.toJson(includeTrajectories)).toList(),
     if (timeline.isNotEmpty)
       'timeline': timeline.map((span) => span.toJson()).toList(),
+    if (includeTrajectories && melodyTrack.isNotEmpty)
+      'melodyTrack': melodyTrack,
   };
 
   factory RecordingReportAnalysis.fromJson(Map<String, dynamic> json) =>
@@ -209,6 +220,10 @@ class RecordingReportAnalysis {
         timeline: [
           for (final span in json['timeline'] as List? ?? const [])
             ReportAudioSpan.fromJson(span),
+        ],
+        melodyTrack: [
+          for (final run in json['melodyTrack'] as List? ?? const [])
+            List<int>.from(run as List),
         ],
       );
 }

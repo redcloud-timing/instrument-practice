@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 
 import '../models/metronome_preset.dart';
+import '../models/metronome_ramp.dart';
 import '../services/database_service.dart';
 import '../services/metronome_sound_service.dart';
 import '../utils/app_constants.dart';
@@ -24,7 +25,7 @@ import '../utils/app_constants.dart';
 class MetronomeController extends ChangeNotifier {
   MetronomeController(this._databaseService, this._soundService) {
     _ticks = _soundService.ticks.listen(_onTick);
-    _failures = _soundService.failures.listen(_onFailure);
+    _ended = _soundService.ended.listen(_onEnded);
   }
 
   final DatabaseService _databaseService;
@@ -61,33 +62,31 @@ class MetronomeController extends ChangeNotifier {
   bool vibrationEnabled = false;
 
   bool showCometAnimation = false;
+  MetronomeRamp rampSettings = MetronomeRamp.defaults;
 
   Timer? _saveDebounce;
   late final StreamSubscription<MetronomeTick> _ticks;
-  late final StreamSubscription<String> _failures;
+  late final StreamSubscription<MetronomeEnded> _ended;
   String? errorMessage;
   int _run = 0;
+  int _rampRevision = 0;
+  ({int id, MetronomeRamp settings})? _activeRamp;
+  int? _playingRampId;
+  int? _playingBpm;
   final List<DateTime> _tapTempoTimes = [];
 
   int get beatsPerBar => beatPattern.length;
+  bool get hasActiveRamp => _activeRamp != null;
+  bool get rampHasStarted => hasActiveRamp && _activeRamp?.id == _playingRampId;
+  int get playingBpm => _playingBpm ?? bpm;
 
   int subdivisionCountForBeat(int index) {
     if (index < 0 || index >= subdivisionPatterns.length) return 0;
     return subdivisionPatterns[index].length;
   }
 
-  int totalTicksForBeat(int index) {
-    return subdivisionCountForBeat(index) + 1;
-  }
-
-  Duration get barDuration {
-    var total = 0;
-    for (var i = 0; i < beatsPerBar; i++) {
-      total += totalTicksForBeat(i);
-    }
-    if (total == 0) return const Duration(seconds: 1);
-    return Duration(milliseconds: (60000 * total / bpm).round());
-  }
+  Duration get barDuration =>
+      Duration(milliseconds: (60000 * beatsPerBar / playingBpm).round());
 
   void toggleCometAnimation() {
     showCometAnimation = !showCometAnimation;
@@ -115,8 +114,9 @@ class MetronomeController extends ChangeNotifier {
 
   void setBpm(int value) {
     final cleanValue = value.clamp(minBpm, maxBpm).toInt();
-    if (cleanValue == bpm) return;
+    if (cleanValue == bpm && !hasActiveRamp) return;
 
+    _activeRamp = null;
     bpm = cleanValue;
     _markChanged();
   }
@@ -323,6 +323,24 @@ class MetronomeController extends ChangeNotifier {
     start();
   }
 
+  void startRamp(MetronomeRamp settings) {
+    if (!settings.isValid) return;
+    rampSettings = settings;
+    _activeRamp = (id: ++_rampRevision, settings: settings);
+    if (isRunning) {
+      _markChanged();
+    } else {
+      bpm = settings.startBpm;
+      _scheduleSaveSettings();
+      start();
+    }
+  }
+
+  void stopRamp() {
+    if (!hasActiveRamp) return;
+    setBpm(bpm);
+  }
+
   void start() {
     if (isRunning) return;
     isRunning = true;
@@ -336,41 +354,49 @@ class MetronomeController extends ChangeNotifier {
     try {
       await _soundService.start(_soundPattern);
     } catch (_) {
-      if (run == _run) _onFailure('无法启动后台节拍器。');
+      _onEnded((session: run, bpm: null, rampId: null, error: '无法启动后台节拍器。'));
     }
   }
 
   void stop() {
     if (!isRunning) return;
     _resetClock();
-    unawaited(_stopSound());
+    unawaited(_stopSound(_run));
     notifyListeners();
   }
 
-  Future<void> _stopSound() async {
+  Future<void> _stopSound(int session) async {
     try {
-      await _soundService.stop();
+      await _soundService.stop(session);
     } catch (error) {
       debugPrint('Metronome stop: $error');
     }
   }
 
   void _resetClock() {
-    _run++;
+    if (hasActiveRamp) _scheduleSaveSettings();
+    _activeRamp = null;
+    _playingRampId = null;
+    _playingBpm = null;
     isRunning = false;
     currentBeat = 0;
     currentSubdivision = 0;
+    flashPulse = 0;
   }
 
-  void _onFailure(String message) {
-    if (!isRunning) return;
+  void _onEnded(MetronomeEnded ended) {
+    if (!isRunning || ended.session != _run) return;
+    if (ended.bpm case final tempo?) _applyRampTempo(tempo, ended.rampId);
     _resetClock();
-    errorMessage = message;
+    errorMessage = ended.error;
     notifyListeners();
   }
 
   void _onTick(MetronomeTick tick) {
-    if (!isRunning) return;
+    if (!isRunning || tick.session != _run) return;
+    _playingBpm = tick.bpm;
+    _playingRampId = tick.rampId;
+    _applyRampTempo(tick.bpm, tick.rampId);
     currentBeat = tick.beat.clamp(1, beatsPerBar);
     currentSubdivision = tick.subdivision.clamp(
       0,
@@ -380,7 +406,12 @@ class MetronomeController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _applyRampTempo(int tempo, int? rampId) {
+    if (rampId != null && _activeRamp?.id == rampId) bpm = tempo;
+  }
+
   void _applyPreset(MetronomePreset preset, {required bool shouldSave}) {
+    _activeRamp = null;
     bpm = preset.bpm;
     beatPattern = List.of(preset.beats);
     subdivisionPatterns = _copySubdivisionPatterns(preset.subdivisionBeats);
@@ -396,6 +427,7 @@ class MetronomeController extends ChangeNotifier {
   }
 
   MetronomePattern get _soundPattern => (
+    session: _run,
     bpm: bpm,
     roles: [
       for (var i = 0; i < beatsPerBar; i++)
@@ -406,6 +438,7 @@ class MetronomeController extends ChangeNotifier {
     ],
     soundStyle: soundStyle,
     vibrate: vibrationEnabled,
+    ramp: _activeRamp,
   );
 
   MetronomeSoundRole _roleForBeatType(BeatType type) => switch (type) {
@@ -425,6 +458,7 @@ class MetronomeController extends ChangeNotifier {
 
   void _loadFromMap(Map<String, dynamic> map) {
     bpm = (map['bpm'] as int? ?? bpm).clamp(minBpm, maxBpm).toInt();
+    rampSettings = MetronomeRamp.fromMap(map['rampSettings']) ?? rampSettings;
     selectedPresetName =
         map['selectedPresetName'] as String? ?? selectedPresetName;
     final presetValues = map['savedPresets'];
@@ -545,6 +579,7 @@ class MetronomeController extends ChangeNotifier {
   Future<void> _saveSettings() async {
     final map = {
       'bpm': bpm,
+      'rampSettings': rampSettings.toMap(),
       'selectedPresetName': selectedPresetName,
       'savedPresets': savedPresets.map((preset) => preset.toMap()).toList(),
       'beatPattern': beatPattern.map((beat) => beat.value).toList(),
@@ -571,10 +606,10 @@ class MetronomeController extends ChangeNotifier {
 
   @override
   void dispose() {
-    if (isRunning) unawaited(_stopSound());
+    if (isRunning) unawaited(_stopSound(_run));
     _resetClock();
     unawaited(_ticks.cancel());
-    unawaited(_failures.cancel());
+    unawaited(_ended.cancel());
     _soundService.dispose();
     _saveDebounce?.cancel();
     super.dispose();

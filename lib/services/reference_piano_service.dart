@@ -50,29 +50,60 @@ class ReferencePianoService {
     return bank;
   }
 
-  Future<void> noteOn(int midi, double referenceA4Hz) async {
-    final request = Object();
-    _pendingNotes[midi] = request;
-    try {
-      final bank = _bank ?? await prepare();
-      // The key may already have been released or pressed again while loading.
-      if (!identical(_pendingNotes[midi], request)) return;
+  Future<void> changeNotes({
+    Set<int> pressed = const {},
+    Set<int> released = const {},
+    required double referenceA4Hz,
+    double gain = 1,
+  }) async {
+    for (final midi in released) {
       _pendingNotes.remove(midi);
-      final note = bank.noteFor(midi, referenceA4Hz);
-      await channel.invokeMethod<void>('noteOn', {
-        'midi': midi,
-        'asset': note.sample.asset,
-        'rate': note.rate,
-      });
+    }
+    if (pressed.isEmpty) {
+      if (released.isNotEmpty) {
+        await _sendNotes(released: released);
+      }
+      return;
+    }
+
+    final request = Object();
+    for (final midi in pressed) {
+      _pendingNotes[midi] = request;
+    }
+    try {
+      final loaded = _bank;
+      final bank = loaded ?? await prepare();
+      final notes = <Map<String, Object>>[];
+      for (final midi in pressed) {
+        if (!identical(_pendingNotes[midi], request)) continue;
+        final note = bank.noteFor(midi, referenceA4Hz);
+        notes.add({
+          'midi': midi,
+          'asset': note.sample.asset,
+          'rate': note.rate,
+        });
+      }
+      // Before the bank is ready, removing pending requests already releases notes.
+      final stopped = loaded == null ? const <int>{} : released;
+      if (notes.isNotEmpty || stopped.isNotEmpty) {
+        await _sendNotes(pressed: notes, released: stopped, gain: gain);
+      }
     } finally {
-      if (identical(_pendingNotes[midi], request)) _pendingNotes.remove(midi);
+      for (final midi in pressed) {
+        if (identical(_pendingNotes[midi], request)) _pendingNotes.remove(midi);
+      }
     }
   }
 
-  Future<void> noteOff(int midi) {
-    _pendingNotes.remove(midi);
-    return channel.invokeMethod<void>('noteOff', {'midi': midi});
-  }
+  Future<void> _sendNotes({
+    List<Map<String, Object>> pressed = const [],
+    required Set<int> released,
+    double gain = 1,
+  }) => channel.invokeMethod<void>('changeNotes', {
+    'pressed': pressed,
+    'released': released.toList(),
+    'gain': gain,
+  });
 
   Future<void> stopAll() {
     _pendingNotes.clear();

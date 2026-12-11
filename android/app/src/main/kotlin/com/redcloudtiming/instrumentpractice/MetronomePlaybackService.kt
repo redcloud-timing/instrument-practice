@@ -1,8 +1,11 @@
 package com.redcloudtiming.instrumentpractice
 
+import android.app.Notification
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -10,20 +13,17 @@ import android.os.SystemClock
 import kotlin.math.roundToLong
 
 class MetronomePlaybackService : PracticeAudioService() {
-    internal data class Pattern(
-        val bpm: Int,
-        val roles: List<List<String>>,
-        val style: String,
-        val vibrate: Boolean
-    )
-
     companion object {
-        internal var onTick: ((Map<String, Any>) -> Unit)? = null
-        internal var onFailure: ((String) -> Unit)? = null
-        private var active: MetronomePlaybackService? = null
-        private var pending: Pattern? = null
+        private const val ACTION_STOP = "com.redcloudtiming.instrumentpractice.STOP_METRONOME"
+        private const val EXTRA_SESSION = "metronomeSession"
+        private const val NOTIFICATION_ID = 102
 
-        internal fun start(context: Context, pattern: Pattern) {
+        internal var onTick: ((Map<String, Any?>) -> Unit)? = null
+        internal var onEnded: ((Map<String, Any?>) -> Unit)? = null
+        private var active: MetronomePlaybackService? = null
+        private var pending: MetronomeClock.Pattern? = null
+
+        internal fun start(context: Context, pattern: MetronomeClock.Pattern) {
             pending = pattern
             try {
                 context.startPracticeAudio(MetronomePlaybackService::class.java)
@@ -33,15 +33,21 @@ class MetronomePlaybackService : PracticeAudioService() {
             }
         }
 
-        internal fun update(pattern: Pattern) {
-            if (pending != null) pending = pattern else active?.updatePattern(pattern)
+        internal fun update(pattern: MetronomeClock.Pattern) {
+            if (pending?.session == pattern.session) {
+                pending = pattern
+            } else {
+                active?.updatePattern(pattern)
+            }
         }
 
-        internal fun snapshot(): Map<String, Any>? = active?.lastTick
+        internal fun snapshot(): Map<String, Any?>? = active?.snapshotForSession()
 
-        internal fun stop() {
-            pending = null
-            active?.finish()
+        internal fun stop(session: Int? = null) {
+            if (session == null || pending?.session == session) pending = null
+            active?.let {
+                if (session == null || it.session == session) it.finish()
+            }
         }
     }
 
@@ -49,12 +55,9 @@ class MetronomePlaybackService : PracticeAudioService() {
     private val tone by lazy { MetronomeTone(this) }
     private lateinit var thread: HandlerThread
     private lateinit var clock: Handler
-    private var pattern: Pattern? = null
-    private var beat = 0
-    private var subdivision = -1
-    private var nextAt = 0.0
-    @Volatile private var lastTick: Map<String, Any>? = null
-    @Volatile private var playing = false
+    private var metronome: MetronomeClock? = null
+    @Volatile private var session: Int? = null
+    @Volatile private var lastTick: Map<String, Any?>? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -63,95 +66,111 @@ class MetronomePlaybackService : PracticeAudioService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            if (session == intent.getIntExtra(EXTRA_SESSION, -1)) finish()
+            else if (session == null && pending == null) stopSelf(startId)
+            return START_NOT_STICKY
+        }
+
         val next = pending.also { pending = null }
+        if (next == null && session != null) return START_NOT_STICKY
+        session = next?.session
+        lastTick = null
         try {
-            showStatus(102, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-                "节拍器", "节拍器运行中，点按返回应用", android.R.drawable.ic_media_play)
+            showStatus(
+                NOTIFICATION_ID, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                "节拍器", "节拍器运行中", android.R.drawable.ic_media_play,
+                next?.let { stopAction(it.session) }
+            )
             if (next == null) {
-                if (!playing) stopSelf(startId)
+                stopSelf(startId)
                 return START_NOT_STICKY
             }
             active = this
             keepProcessorAwake(true)
-            playing = true
             clock.removeCallbacksAndMessages(null)
             clock.post {
-                pattern = next
-                beat = 0
-                subdivision = -1
-                nextAt = SystemClock.uptimeMillis().toDouble()
+                metronome = MetronomeClock(next, SystemClock.uptimeMillis())
                 tick.run()
             }
         } catch (_: RuntimeException) {
-            finish()
-            onFailure?.invoke("无法启动后台节拍器。")
+            finish("无法启动后台节拍器。")
         }
         return START_NOT_STICKY
     }
 
-    private val tick = Runnable {
-        val config = pattern ?: return@Runnable
-        if (!playing) return@Runnable
-        if (subdivision + 1 < config.roles[beat].size) {
-            subdivision++
-        } else {
-            beat = (beat + 1) % config.roles.size
-            subdivision = 0
-        }
-        val role = config.roles[beat][subdivision]
-        try {
-            tone.play(role, config.style, config.vibrate && role != "rest")
-        } catch (_: RuntimeException) {
-            main.post {
-                if (playing) {
-                    finish()
-                    onFailure?.invoke("节拍声音播放失败。")
+    private fun stopAction(session: Int): Notification.Action {
+        val intent = Intent(this, MetronomePlaybackService::class.java)
+            .setAction(ACTION_STOP)
+            .putExtra(EXTRA_SESSION, session)
+        val stop = PendingIntent.getService(
+            this, session, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return Notification.Action.Builder(
+            Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
+            "停止", stop
+        ).build()
+    }
+
+    private val tick = object : Runnable {
+        override fun run() {
+            val playback = metronome ?: return
+            val config = playback.pattern
+            if (session != config.session) return
+            val next = playback.advance(SystemClock.uptimeMillis())
+            try {
+                tone.play(next.role, config.style, config.vibrate && next.role != "rest")
+            } catch (_: RuntimeException) {
+                main.post {
+                    if (session == config.session) finish("节拍声音播放失败。")
                 }
+                return
             }
-            return@Runnable
+            val state = mapOf(
+                "session" to config.session, "beat" to next.beat, "subdivision" to next.subdivision,
+                "bpm" to next.bpm, "rampId" to next.rampId, "pulse" to (next.role == "downbeat")
+            )
+            lastTick = state
+            main.post { if (session == config.session) onTick?.invoke(state) }
+            if (session == config.session) clock.postAtTime(this, playback.nextAt.roundToLong())
         }
-        val state = mapOf("beat" to beat + 1, "subdivision" to subdivision, "pulse" to (role == "downbeat"))
-        lastTick = state
-        main.post { if (playing) onTick?.invoke(state) }
-        scheduleAfter(config, nextAt)
     }
 
-    private fun scheduleAfter(config: Pattern, base: Double) {
-        val delay = 60000.0 / config.bpm / config.roles[beat].size
-        val now = SystemClock.uptimeMillis().toDouble()
-        nextAt = base + delay
-        if (nextAt <= now) nextAt = now + delay
-        clock.postAtTime(tick, nextAt.roundToLong())
-    }
-
-    private fun updatePattern(next: Pattern) {
+    private fun updatePattern(next: MetronomeClock.Pattern) {
         clock.post {
-            val previous = pattern ?: return@post
-            val oldBeat = beat
-            beat = beat.coerceAtMost(next.roles.lastIndex)
-            subdivision = subdivision.coerceAtMost(next.roles[beat].lastIndex)
-            pattern = next
-            if (previous.bpm != next.bpm || oldBeat != beat ||
-                previous.roles[oldBeat].size != next.roles[beat].size) {
-                clock.removeCallbacks(tick)
-                scheduleAfter(next, SystemClock.uptimeMillis().toDouble())
+            val playback = metronome ?: return@post
+            if (session == next.session && playback.pattern.session == next.session) {
+                playback.pattern = next
             }
         }
     }
 
-    private fun finish() {
-        playing = false
+    private fun snapshotForSession(): Map<String, Any?>? =
+        lastTick?.takeIf { it["session"] == session }
+
+    private fun endSession(error: String? = null) {
+        val previous = session ?: return
+        val state = snapshotForSession()
+        session = null
         lastTick = null
+        if (active === this) active = null
+        onEnded?.invoke(mapOf(
+            "session" to previous, "bpm" to state?.get("bpm"),
+            "rampId" to state?.get("rampId"), "error" to error
+        ))
+    }
+
+    private fun finish(error: String? = null) {
+        endSession(error)
         clock.removeCallbacksAndMessages(null)
         clock.post { tone.release() }
         keepProcessorAwake(false)
-        if (active === this) active = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
-        playing = false
-        if (active === this) active = null
+        endSession()
         clock.removeCallbacksAndMessages(null)
         clock.post { tone.release() }
         thread.quitSafely()

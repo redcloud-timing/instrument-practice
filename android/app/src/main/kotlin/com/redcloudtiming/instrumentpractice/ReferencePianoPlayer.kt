@@ -5,17 +5,31 @@ import android.media.AudioAttributes
 import android.media.SoundPool
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import io.flutter.FlutterInjector
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
 /** A small sample player. Sound-bank selection, tuning and filenames live in Dart/data. */
 class ReferencePianoPlayer(private val context: Context) : MethodChannel.MethodCallHandler {
+    private data class PlayingStream(val id: Int, val gain: Float)
+    private data class FadingStream(val gain: Float, val startedAt: Long)
+
+    private companion object {
+        const val MAX_STREAMS = 32
+        const val HELD_PRIORITY = 1
+        const val FADING_PRIORITY = 0
+        const val RELEASE_MS = 25L
+        const val VOLUME_STEP_MS = 5L
+    }
+
     private var pool: SoundPool? = null
     private val sounds = mutableMapOf<String, Int>()
     private val remaining = mutableSetOf<Int>()
-    private val streamsByNote = mutableMapOf<Int, Int>()
+    private val streamsByNote = mutableMapOf<Int, PlayingStream>()
+    private val fadingStreams = mutableMapOf<Int, FadingStream>()
     private val handler = Handler(Looper.getMainLooper())
+    private val fadeTick = Runnable(::advanceFades)
     private var pending: MethodChannel.Result? = null
     private var loadTimeout: Runnable? = null
     private var foreground = true
@@ -24,24 +38,8 @@ class ReferencePianoPlayer(private val context: Context) : MethodChannel.MethodC
         try {
             when (call.method) {
                 "load" -> load(call.argument<List<String>>("samples") ?: emptyList(), result)
-                "noteOn" -> {
-                    if (!foreground) { result.success(null); return }
-                    check(pending == null) { "钢琴音源尚未加载完成。" }
-                    val midi = call.argument<Int>("midi") ?: -1
-                    require(midi in 21..108) { "钢琴音高超出范围。" }
-                    val asset = call.argument<String>("asset") ?: ""
-                    val rate = call.argument<Double>("rate") ?: 1.0
-                    require(rate.isFinite() && rate in 0.5..2.0) { "钢琴音高超出范围。" }
-                    val sound = sounds[asset] ?: error("未找到钢琴采样。")
-                    stopNote(midi)
-                    val stream = pool?.play(sound, 1f, 1f, 0, 0, rate.toFloat()) ?: 0
-                    check(stream != 0) { "钢琴暂时无法播放。" }
-                    // Adjacent notes may share a sample but each owns its own stream.
-                    streamsByNote[midi] = stream
-                    result.success(null)
-                }
-                "noteOff" -> {
-                    call.argument<Int>("midi")?.let(::stopNote)
+                "changeNotes" -> {
+                    if (foreground) changeNotes(call)
                     result.success(null)
                 }
                 "stopAll" -> { stopAll(); result.success(null) }
@@ -57,10 +55,33 @@ class ReferencePianoPlayer(private val context: Context) : MethodChannel.MethodC
         }
     }
 
+    private fun changeNotes(call: MethodCall) {
+        val released = call.argument<List<Int>>("released").orEmpty()
+        val pressed = call.argument<List<Map<String, Any>>>("pressed").orEmpty()
+        val now = SystemClock.uptimeMillis()
+        released.forEach { fadeNote(it, now) }
+        if (pressed.isEmpty()) return
+
+        check(pending == null) { "钢琴音源尚未加载完成。" }
+        val player = checkNotNull(pool) { "钢琴音源尚未加载完成。" }
+        val gain = (call.argument<Number>("gain") ?: 1.0).toFloat()
+        require(gain in 0f..1f) { "钢琴音量超出范围。" }
+        for (note in pressed) {
+            val midi = (note["midi"] as? Int) ?: -1
+            val rate = (note["rate"] as? Number)?.toDouble() ?: 1.0
+            require(midi in 21..108 && rate in 0.5..2.0) { "钢琴音高超出范围。" }
+            val sound = sounds[note["asset"] as? String] ?: error("未找到钢琴采样。")
+            fadeNote(midi, now)
+            val stream = player.play(sound, gain, gain, HELD_PRIORITY, 0, rate.toFloat())
+            check(stream != 0) { "钢琴暂时无法播放。" }
+            streamsByNote[midi] = PlayingStream(stream, gain)
+        }
+    }
+
     private fun load(assets: List<String>, result: MethodChannel.Result) {
         require(assets.isNotEmpty() && assets.size <= 88 && assets.distinct().size == assets.size)
         release()
-        val next = SoundPool.Builder().setMaxStreams(10)
+        val next = SoundPool.Builder().setMaxStreams(MAX_STREAMS)
             .setAudioAttributes(AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
@@ -115,13 +136,39 @@ class ReferencePianoPlayer(private val context: Context) : MethodChannel.MethodC
         failed?.error("REFERENCE_PIANO_LOAD_ERROR", message, null)
     }
 
-    private fun stopNote(midi: Int) {
-        streamsByNote.remove(midi)?.let { pool?.stop(it) }
+    private fun fadeNote(midi: Int, now: Long) {
+        val stream = streamsByNote.remove(midi) ?: return
+        // Prefer reclaiming a fading tail to interrupting a key still held down.
+        pool?.setPriority(stream.id, FADING_PRIORITY)
+        if (fadingStreams.isEmpty()) handler.postAtTime(fadeTick, now + VOLUME_STEP_MS)
+        // A re-press of the same MIDI note has a different stream ID.
+        fadingStreams[stream.id] = FadingStream(stream.gain, now)
+    }
+
+    private fun advanceFades() {
+        val player = pool ?: return
+        val now = SystemClock.uptimeMillis()
+        val fades = fadingStreams.iterator()
+        while (fades.hasNext()) {
+            val (id, fade) = fades.next()
+            val remaining = 1f - (now - fade.startedAt).toFloat() / RELEASE_MS
+            if (remaining <= 0f) {
+                player.stop(id)
+                fades.remove()
+            } else {
+                val gain = fade.gain * remaining * remaining
+                player.setVolume(id, gain, gain)
+            }
+        }
+        if (fadingStreams.isNotEmpty()) handler.postDelayed(fadeTick, VOLUME_STEP_MS)
     }
 
     fun stopAll() {
-        streamsByNote.values.forEach { pool?.stop(it) }
+        handler.removeCallbacks(fadeTick)
+        streamsByNote.values.forEach { pool?.stop(it.id) }
+        fadingStreams.keys.forEach { pool?.stop(it) }
         streamsByNote.clear()
+        fadingStreams.clear()
     }
 
     fun setForeground(value: Boolean) {

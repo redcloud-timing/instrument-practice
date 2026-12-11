@@ -7,7 +7,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-/** Writes the same mono, 44.1 kHz WAV format for microphone and imported audio. */
+/** Writes 44.1 kHz PCM WAVs, mono by default and stereo for stereo imports. */
 internal class RecordingWavWriter(directory: File) : AutoCloseable {
     companion object {
         const val sampleRate = 44100
@@ -20,6 +20,7 @@ internal class RecordingWavWriter(directory: File) : AutoCloseable {
     private var closed = false
     var samplesWritten = 0
         private set
+    private var channels = 1
 
     init {
         check(directory.isDirectory || directory.mkdirs()) { "无法创建录音目录。" }
@@ -27,7 +28,13 @@ internal class RecordingWavWriter(directory: File) : AutoCloseable {
         output.seek(44)
     }
 
+    fun setChannels(count: Int) {
+        require(count in 1..2 && samplesWritten == 0)
+        channels = count
+    }
+
     fun write(samples: ShortArray, count: Int) {
+        require(count % channels == 0)
         check(samplesWritten.toLong() + count <= (0xffff_ffffL - 36) / 2) { "录音超过 WAV 容量。" }
         if (bytes.size < count * 2) bytes = ByteArray(count * 2)
         for (i in 0 until count) {
@@ -48,10 +55,10 @@ internal class RecordingWavWriter(directory: File) : AutoCloseable {
         output.writeBytes("WAVEfmt ")
         output.writeInt(Integer.reverseBytes(16))
         output.writeShort(0x0100) // PCM
-        output.writeShort(0x0100) // mono
+        output.writeShort(java.lang.Short.reverseBytes(channels.toShort()).toInt())
         output.writeInt(Integer.reverseBytes(sampleRate))
-        output.writeInt(Integer.reverseBytes(sampleRate * 2))
-        output.writeShort(0x0200)
+        output.writeInt(Integer.reverseBytes(sampleRate * channels * 2))
+        output.writeShort(java.lang.Short.reverseBytes((channels * 2).toShort()).toInt())
         output.writeShort(0x1000)
         output.writeBytes("data")
         output.writeInt(Integer.reverseBytes(dataLength))

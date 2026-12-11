@@ -36,6 +36,7 @@ class MainActivity : FlutterActivity() {
     private val pitchTracePermissionRequestCode = 4801
     private val saveRecordingRequestCode = 4802
     private val importRecordingRequestCode = 4803
+    private val metronomeNotificationRequestCode = 4804
     private var pendingRecordingImport: MethodChannel.Result? = null
     private var pendingPickResult: MethodChannel.Result? = null
     private var pendingRecordingSave: Pair<File, MethodChannel.Result>? = null
@@ -83,7 +84,8 @@ class MainActivity : FlutterActivity() {
                     require(file.parentFile == File(filesDir, "recordings").canonicalFile && file.isFile)
                     val minHz = (call.argument<Double>("minHz") ?: 125.0).coerceIn(125.0, 4100.0)
                     val maxHz = (call.argument<Double>("maxHz") ?: 4200.0).coerceIn(minHz + 50, 4200.0)
-                    result.success(RecordingReportWav.analyze(file, minHz, maxHz))
+                    val useStereoMelody = call.argument<Boolean>("stereoMelody") != false
+                    result.success(RecordingReportWav.analyze(file, minHz, maxHz, useStereoMelody))
                 } catch (_: Exception) {
                     result.error("REPORT_AUDIO", "无法分析这份录音。", null)
                 }
@@ -93,24 +95,40 @@ class MainActivity : FlutterActivity() {
         val metronome = MethodChannel(messenger, metronomeChannelName)
         metronomeChannel = metronome
         MetronomePlaybackService.onTick = { if (practiceUiVisible) metronome.invokeMethod("onTick", it) }
-        MetronomePlaybackService.onFailure = { metronome.invokeMethod("onFailure", it) }
+        MetronomePlaybackService.onEnded = { metronome.invokeMethod("onEnded", it) }
         metronome.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
                     "start", "update" -> {
                         val roles = requireNotNull(call.argument<List<List<String>>>("roles"))
                         require(roles.isNotEmpty() && roles.all { it.isNotEmpty() })
-                        val pattern = MetronomePlaybackService.Pattern(
-                            (call.argument<Int>("bpm") ?: 80).coerceIn(1, 400), roles,
-                            call.argument<String>("soundStyle") ?: "classic",
-                            call.argument<Boolean>("vibrate") ?: false
+                        val ramp = call.argument<Map<String, Int>>("ramp")?.let {
+                            val start = requireNotNull(it["startBpm"]).coerceIn(10, 600)
+                            val target = requireNotNull(it["targetBpm"]).coerceIn(start, 600)
+                            MetronomeClock.Ramp(
+                                requireNotNull(it["id"]), start, target,
+                                requireNotNull(it["stepBpm"]).coerceIn(1, 600),
+                                requireNotNull(it["barsPerStep"]).coerceIn(1, 999)
+                            )
+                        }
+                        val pattern = MetronomeClock.Pattern(
+                            session = requireNotNull(call.argument<Int>("session")),
+                            bpm = (call.argument<Int>("bpm") ?: 80).coerceIn(10, 600),
+                            roles = roles,
+                            style = call.argument<String>("soundStyle") ?: "classic",
+                            vibrate = call.argument<Boolean>("vibrate") ?: false,
+                            ramp = ramp
                         )
-                        if (call.method == "start") MetronomePlaybackService.start(this, pattern)
-                        else MetronomePlaybackService.update(pattern)
+                        if (call.method == "start") {
+                            MetronomePlaybackService.start(this, pattern)
+                            runCatching { requestMetronomeNotification() }
+                        } else {
+                            MetronomePlaybackService.update(pattern)
+                        }
                         result.success(null)
                     }
                     "stop" -> {
-                        MetronomePlaybackService.stop()
+                        MetronomePlaybackService.stop(requireNotNull(call.argument<Int>("session")))
                         result.success(null)
                     }
                     else -> result.notImplemented()
@@ -679,8 +697,7 @@ class MainActivity : FlutterActivity() {
         }
         val files = dir.listFiles { f -> f.name.endsWith(".wav") } ?: emptyArray()
         val list = files.sortedByDescending { it.lastModified() }.map { file ->
-            val dataSize = file.length() - 44
-            val durationSeconds = if (dataSize > 0) dataSize / (44100 * 2) else 0
+            val durationSeconds = runCatching { RecordingReportWav.durationMs(file) / 1000 }.getOrDefault(0)
             mapOf(
                 "path" to file.absolutePath,
                 "name" to file.name,
@@ -933,6 +950,18 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun requestMetronomeNotification() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) return
+
+        val preferences = getPreferences(Context.MODE_PRIVATE)
+        val askedKey = "metronome_notification_permission_requested"
+        if (preferences.getBoolean(askedKey, false)) return
+        preferences.edit().putBoolean(askedKey, true).apply()
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), metronomeNotificationRequestCode)
+    }
+
     override fun onPause() {
         practiceUiVisible = false
         referencePiano?.setForeground(false)
@@ -963,7 +992,7 @@ class MainActivity : FlutterActivity() {
         runCatching { RecordingCaptureService.active?.finish() }
         MetronomePlaybackService.stop()
         MetronomePlaybackService.onTick = null
-        MetronomePlaybackService.onFailure = null
+        MetronomePlaybackService.onEnded = null
         super.onDestroy()
     }
 
