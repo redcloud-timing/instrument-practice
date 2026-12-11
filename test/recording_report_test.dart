@@ -175,16 +175,19 @@ void main() {
     await tester.tap(find.text('连续音高轨迹'));
     await tester.pumpAndSettle();
     expect(find.text('音高轨迹'), findsOneWidget);
-    final fullView = find.byWidgetPredicate(
-      (widget) => widget is IconButton && widget.tooltip == '查看整曲',
+    expect(find.byIcon(Icons.fit_screen_outlined), findsNothing);
+    final zoomOut = find.byWidgetPredicate(
+      (widget) => widget is IconButton && widget.tooltip == '缩小时间轴',
     );
-    expect(tester.widget<IconButton>(fullView).onPressed, isNull);
+    expect(tester.widget<IconButton>(zoomOut).onPressed, isNull);
     await tester.tap(find.byTooltip('放大时间轴'));
     await tester.pumpAndSettle();
-    expect(tester.widget<IconButton>(fullView).onPressed, isNotNull);
-    await tester.tap(fullView);
+    expect(find.byIcon(Icons.fit_screen_outlined), findsNothing);
+    expect(tester.widget<IconButton>(zoomOut).onPressed, isNotNull);
+    await tester.tap(zoomOut);
     await tester.pumpAndSettle();
-    expect(tester.widget<IconButton>(fullView).onPressed, isNull);
+    expect(tester.widget<IconButton>(zoomOut).onPressed, isNull);
+    expect(find.byTooltip('幕布跟随方式'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

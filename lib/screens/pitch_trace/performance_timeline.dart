@@ -125,11 +125,6 @@ class _PerformanceTimelineState extends State<PerformanceTimeline> {
     _restoreView(centerMs);
   }
 
-  void _showWholeRecording() {
-    setState(() => _zoom = -1);
-    _restoreView(0);
-  }
-
   void _changeFollow(bool centered) {
     if (_centered == centered) return;
     final centerMs = _showingWholeRecording
@@ -283,12 +278,6 @@ class _PerformanceTimelineState extends State<PerformanceTimeline> {
         Row(
           children: [
             const Expanded(child: Text('音高轨迹')),
-            if (_hasMelody)
-              IconButton(
-                tooltip: '查看整曲',
-                onPressed: _showingWholeRecording ? null : _showWholeRecording,
-                icon: const Icon(Icons.fit_screen_outlined),
-              ),
             PopupMenuButton<bool>(
               tooltip: '幕布跟随方式',
               initialValue: _centered,

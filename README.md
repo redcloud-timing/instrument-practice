@@ -4,7 +4,7 @@
 
 ## 下载安装
 
-当前版本为 **v1.0.6**，支持 **Android 7.0（API 24）及以上**。下载 APK 后，在 Android 上打开文件并按系统提示安装。 [下载正式签名 APK](https://github.com/redcloud-timing/instrument-practice/releases/latest/download/app-release.apk) · [查看版本记录](https://github.com/redcloud-timing/instrument-practice/releases)
+当前版本为 **v1.0.7**，支持 **Android 7.0（API 24）及以上**。下载 APK 后，在 Android 上打开文件并按系统提示安装。 [下载正式签名 APK](https://github.com/redcloud-timing/instrument-practice/releases/latest/download/app-release.apk) · [查看版本记录](https://github.com/redcloud-timing/instrument-practice/releases)
 
 - **v1.0.3 及以上的 GitHub 正式版**一般可直接覆盖升级，保留设备上的练习记录、笔记和录音。
 - **v1.0.2 及更早的 GitHub 版本**使用旧应用 ID。新版会与旧版并存，旧数据仍可在原应用内查看。
